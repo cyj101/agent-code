@@ -1,13 +1,22 @@
 package cn.edu.sit.agent.cli;
 
 import cn.edu.sit.agent.config.AgentConfig;
+import cn.edu.sit.agent.llm.ChatResponse;
+import cn.edu.sit.agent.llm.LlmClient;
+import cn.edu.sit.agent.llm.LlmClientFactory;
+import cn.edu.sit.agent.llm.Message;
+import cn.edu.sit.agent.llm.StreamSink;
+import cn.edu.sit.agent.llm.ToolCall;
+import cn.edu.sit.agent.llm.ToolSpec;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.PrintWriter;
+import java.io.IOException;
 import java.io.StringWriter;
 import java.nio.file.Path;
 import java.util.Map;
+import java.util.List;
 import java.util.Scanner;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -21,7 +30,7 @@ class MainTest {
         String output = run("help\nversion\nexit\n", Map.of());
 
         assertTrue(output.startsWith("agent-backend v1.0-SNAPSHOT · Java "));
-        assertTrue(output.contains("provider=deepseek · key=未配置"));
+        assertTrue(output.contains("provider=mock · key=未配置"));
         assertTrue(output.contains("help      显示帮助"));
         assertTrue(output.contains("version   显示版本"));
         assertTrue(output.contains("exit      退出"));
@@ -41,7 +50,7 @@ class MainTest {
 
     @Test
     void handlesBlankWhitespaceUnknownCommandsAndEof() {
-        String output = run("\n   \nunknown\n  help  \n", Map.of());
+        String output = run("\n   \n/unknown\n  help  \n", Map.of());
 
         assertEquals(1, output.split("未知命令", -1).length - 1);
         assertTrue(output.contains("显示帮助"));
@@ -60,6 +69,75 @@ class MainTest {
     @Test
     void emptyInputExitsCleanly() {
         assertTrue(run("", Map.of()).endsWith("agent-backend> " + System.lineSeparator()));
+    }
+
+    @Test
+    void streamsPlainTextAndShowsCurrentOfflineModel() {
+        String output = run("/model mock\n你好😀\n/model\nexit\n", Map.of());
+
+        assertTrue(output.contains("已切换到 mock"));
+        assertTrue(output.contains("agent-backend> 你好😀"));
+        assertTrue(output.contains("当前 provider=mock, model=mock-default"));
+    }
+
+    @Test
+    void failedSwitchPreservesCurrentModelAndUnknownSlashCommandStaysLocal() {
+        String output = run("/model deepseek\n/model\n/unknown\n/model mock extra\nexit\n", Map.of());
+
+        assertTrue(output.contains("未配置 API Key"));
+        assertTrue(output.contains("当前 provider=mock, model=mock-default"));
+        assertTrue(output.contains("未知命令"));
+        assertTrue(output.contains("用法：/model"));
+    }
+
+    @Test
+    void failedRequestKeepsProviderAndDoesNotPrintRawErrorOrSilentlyEcho() {
+        AgentConfig config = AgentConfig.load(directory, Map.of("LLM_API_KEY", "sample-key"));
+        StringWriter output = new StringWriter();
+        LlmClient broken = stub(null, new IOException("secret-response-body"));
+        try (Scanner input = new Scanner("question\n/model\nexit\n")) {
+            Main.run(config, input, new PrintWriter(output, true),
+                    provider -> "deepseek".equals(provider) ? broken : LlmClientFactory.create(provider, config));
+        }
+
+        assertTrue(output.toString().contains("请求失败"));
+        assertTrue(output.toString().contains("当前 provider=deepseek, model=test-model"));
+        assertFalse(output.toString().contains("secret-response-body"));
+        assertFalse(output.toString().contains("question"));
+    }
+
+    @Test
+    void reportsTruncationAndToolCallsWithoutExecutingThem() {
+        ChatResponse response = new ChatResponse("partial", "",
+                List.of(new ToolCall("call-id", "not_executed", "{}")), "length", null);
+        StringWriter output = new StringWriter();
+        try (Scanner input = new Scanner("question\nexit\n")) {
+            Main.run(AgentConfig.load(directory, Map.of()), input,
+                    new PrintWriter(output, true), provider -> stub(response, null));
+        }
+
+        assertTrue(output.toString().contains("partial"));
+        assertTrue(output.toString().contains("1 个工具调用，本阶段尚不执行"));
+        assertTrue(output.toString().contains("回答因长度限制被截断"));
+    }
+
+    private LlmClient stub(ChatResponse response, IOException failure) {
+        return new LlmClient() {
+            @Override
+            public ChatResponse chat(List<Message> messages, List<ToolSpec> tools, StreamSink sink) throws IOException {
+                if (failure != null) {
+                    throw failure;
+                }
+                sink.onContentDelta(response.content());
+                return response;
+            }
+
+            @Override
+            public String getProviderName() { return "deepseek"; }
+
+            @Override
+            public String getModelName() { return "test-model"; }
+        };
     }
 
     private String run(String commands, Map<String, String> environment) {

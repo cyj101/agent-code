@@ -15,7 +15,7 @@ import java.util.Objects;
 /** Immutable startup configuration: environment, working-directory .env, defaults. */
 public final class AgentConfig {
     private static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
-    private static final String DEFAULT_MODEL = "deepseek-chat";
+    private static final String DEFAULT_MODEL = "deepseek-flash";
 
     private final String apiKey;
     private final String baseUrl;
@@ -131,7 +131,8 @@ public final class AgentConfig {
             URI uri = new URI(value);
             if (("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
                     && uri.getHost() != null && uri.getUserInfo() == null
-                    && uri.getQuery() == null && uri.getFragment() == null) {
+                    && uri.getQuery() == null && uri.getFragment() == null
+                    && uri.getPort() <= 65535) {
                 return;
             }
         } catch (URISyntaxException ignored) {

@@ -26,7 +26,7 @@ class AgentConfigTest {
         assertFalse(config.hasApiKey());
         assertEquals("未配置", config.maskedApiKey());
         assertEquals("https://api.deepseek.com", config.getBaseUrl());
-        assertEquals("deepseek-chat", config.getModel());
+        assertEquals("deepseek-flash", config.getModel());
         assertEquals(Path.of(System.getProperty("user.home"), ".agent").toAbsolutePath().normalize(),
                 config.getAgentHome());
         assertArrayEquals(new String[0], directory.toFile().list());
@@ -90,7 +90,7 @@ class AgentConfigTest {
         AgentConfig config = AgentConfig.load(directory, Map.of());
 
         assertFalse(config.hasApiKey());
-        assertEquals("deepseek-chat", config.getModel());
+        assertEquals("deepseek-flash", config.getModel());
         assertEquals("https://api.deepseek.com", config.getBaseUrl());
     }
 
@@ -118,7 +118,7 @@ class AgentConfigTest {
         AgentConfig config = AgentConfig.load(directory, Map.of());
 
         assertEquals("sample#suffix", config.getApiKey());
-        assertEquals("deepseek-chat", config.getModel());
+        assertEquals("deepseek-flash", config.getModel());
     }
 
     @Test
@@ -155,7 +155,8 @@ class AgentConfigTest {
 
     @ParameterizedTest
     @ValueSource(strings = {"file:///secret", "not-a-url-secret", "https://user:secret@example.com",
-            "https://example.com?key=secret", "https://example.com#secret", "https://example.com/%secret"})
+            "https://example.com?key=secret", "https://example.com#secret", "https://example.com/%secret",
+            "https://example.com:65536/secret"})
     void invalidBaseUrlProducesSafeConfigException(String value) {
         ConfigException error = assertThrows(ConfigException.class,
                 () -> AgentConfig.load(directory, Map.of("LLM_BASE_URL", value)));

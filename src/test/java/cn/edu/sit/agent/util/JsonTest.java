@@ -39,5 +39,7 @@ class JsonTest {
     void rejectsMalformedJsonAndTypeMismatches() {
         assertThrows(JsonProcessingException.class, () -> Json.parse("{broken"));
         assertThrows(JsonProcessingException.class, () -> Json.read("[]", Example.class));
+        assertThrows(JsonProcessingException.class, () -> Json.parse("{} {}"));
+        assertThrows(JsonProcessingException.class, () -> Json.read("null false", Example.class));
     }
 }

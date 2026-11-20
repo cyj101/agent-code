@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="ClaudeCodeTabState">
+    <option name="tabSessions">
+      <map>
+        <entry key="0">
+          <value>
+            <TabSessionState>
+              <option name="projectPath" value="D:\study\MyProjects\agent-backend\agent-backend" />
+              <option name="provider" value="claude" />
+              <option name="sessionId" value="c66ec1e6-6ae2-4c10-a6e1-c81e02097716" />
+              <option name="cwd" value="D:\study\MyProjects\agent-backend\agent-backend" />
+              <option name="model" value="claude-opus-5-5[1m]" />
+              <option name="permissionMode" value="auto" />
+            </TabSessionState>
+          </value>
+        </entry>
+      </map>
+    </option>
+  </component>
+</project>
