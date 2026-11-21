@@ -76,7 +76,7 @@ class MainTest {
         String output = run("/model mock\n你好😀\n/model\nexit\n", Map.of());
 
         assertTrue(output.contains("已切换到 mock"));
-        assertTrue(output.contains("agent-backend> 你好😀"));
+        assertTrue(output.contains("模型输出：你好😀"));
         assertTrue(output.contains("当前 provider=mock, model=mock-default"));
     }
 
@@ -107,7 +107,7 @@ class MainTest {
     }
 
     @Test
-    void reportsTruncationAndToolCallsWithoutExecutingThem() {
+    void reportsTruncationAndDoesNotExecuteIncompleteToolCalls() {
         ChatResponse response = new ChatResponse("partial", "",
                 List.of(new ToolCall("call-id", "not_executed", "{}")), "length", null);
         StringWriter output = new StringWriter();
@@ -117,8 +117,23 @@ class MainTest {
         }
 
         assertTrue(output.toString().contains("partial"));
-        assertTrue(output.toString().contains("1 个工具调用，本阶段尚不执行"));
+        assertFalse(output.toString().contains("调用 not_executed"));
         assertTrue(output.toString().contains("回答因长度限制被截断"));
+    }
+
+    @Test
+    void mockDirectoryDemoUsesActualFixtureAndPrintsOneFinalAnswer() throws Exception {
+        java.nio.file.Files.writeString(directory.resolve("fixture.txt"), "content");
+        StringWriter output = new StringWriter();
+        AgentConfig config = AgentConfig.load(directory, Map.of());
+        try (Scanner input = new Scanner("/model mock\n列出当前目录\nexit\n")) {
+            Main.run(config, input, new PrintWriter(output, true),
+                    provider -> LlmClientFactory.create(provider, config), directory);
+        }
+        assertTrue(output.toString().contains("调用 list_dir {\"path\":\".\"}"));
+        assertTrue(output.toString().contains("工具结果：[\"fixture.txt\"]"));
+        assertEquals(1, output.toString().split("当前目录条目", -1).length - 1);
+        assertTrue(output.toString().contains("第 2 轮"));
     }
 
     private LlmClient stub(ChatResponse response, IOException failure) {

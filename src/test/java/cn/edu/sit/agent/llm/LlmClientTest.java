@@ -1,6 +1,8 @@
 package cn.edu.sit.agent.llm;
 
 import cn.edu.sit.agent.config.AgentConfig;
+import cn.edu.sit.agent.runtime.CancellationContext;
+import cn.edu.sit.agent.runtime.CancellationToken;
 import cn.edu.sit.agent.util.Json;
 import com.fasterxml.jackson.databind.JsonNode;
 import okhttp3.OkHttpClient;
@@ -427,6 +429,34 @@ class LlmClientTest {
                         delta -> { throw new IllegalStateException("consumer failure"); }));
 
         assertEquals(1, server.getRequestCount());
+    }
+
+    @Test
+    void cancellationInterruptsOnlyItsOwnInFlightCallWithoutRetryingOtherRuns() throws Exception {
+        server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE));
+        server.enqueue(success("other-run-ok").setBodyDelay(200, TimeUnit.MILLISECONDS));
+        var executor = java.util.concurrent.Executors.newFixedThreadPool(2);
+        CancellationToken token = new CancellationToken();
+        DeepSeekClient shared = client();
+        try {
+            var cancelled = executor.submit(() -> {
+                try (CancellationContext.Scope ignored = CancellationContext.bind(token)) {
+                    return assertThrows(java.io.InterruptedIOException.class,
+                            () -> shared.chat(List.of(Message.user("cancel-this")), null));
+                }
+            });
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
+            var independent = executor.submit(() -> shared.chat(List.of(Message.user("keep-this")), null));
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS));
+            token.cancel();
+
+            assertNotNull(cancelled.get(2, TimeUnit.SECONDS));
+            assertEquals("other-run-ok", independent.get(2, TimeUnit.SECONDS).content());
+            assertEquals(2, server.getRequestCount());
+        } finally {
+            token.cancel();
+            executor.shutdownNow();
+        }
     }
 
     private DeepSeekClient client() {

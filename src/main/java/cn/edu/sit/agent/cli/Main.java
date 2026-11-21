@@ -2,20 +2,21 @@ package cn.edu.sit.agent.cli;
 
 import cn.edu.sit.agent.config.AgentConfig;
 import cn.edu.sit.agent.config.ConfigException;
-import cn.edu.sit.agent.llm.ChatResponse;
+import cn.edu.sit.agent.agent.Agent;
 import cn.edu.sit.agent.llm.LlmClient;
 import cn.edu.sit.agent.llm.LlmClientFactory;
-import cn.edu.sit.agent.llm.LlmFailureClassifier;
-import cn.edu.sit.agent.llm.Message;
+import cn.edu.sit.agent.runtime.CancellationToken;
+import cn.edu.sit.agent.tool.EchoTool;
+import cn.edu.sit.agent.tool.ListDirTool;
+import cn.edu.sit.agent.tool.ToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStreamWriter;
 import java.io.PrintWriter;
 import java.nio.charset.StandardCharsets;
-import java.util.List;
+import java.nio.file.Path;
 import java.util.Scanner;
 import java.util.function.Function;
 
@@ -43,7 +44,16 @@ public final class Main {
     }
 
     static void run(AgentConfig config, Scanner input, PrintWriter output, Function<String, LlmClient> clients) {
+        run(config, input, output, clients, Path.of("."));
+    }
+
+    static void run(AgentConfig config, Scanner input, PrintWriter output,
+                    Function<String, LlmClient> clients, Path projectRoot) {
         LlmClient client = clients.apply(config.hasApiKey() ? config.getProvider() : "mock");
+        ToolRegistry tools = new ToolRegistry();
+        tools.register(new EchoTool());
+        tools.register(new ListDirTool(projectRoot));
+        Agent agent = new Agent(client, tools);
         output.printf("agent-backend v%s · Java %d · provider=%s · key=%s%n",
                 version(), Runtime.version().feature(), client.getProviderName(), config.maskedApiKey());
         LOG.debug("REPL 已就绪：{}", config);
@@ -63,6 +73,7 @@ public final class Main {
                     output.println("   exit      退出");
                     output.println("   /model [mock|deepseek]   查看或切换模型");
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
+                    output.println("   mock 演示：列出当前目录，或 echo 文本");
                 }
                 case "version" -> output.println("agent-backend v" + version());
                 case "exit" -> {
@@ -78,8 +89,10 @@ public final class Main {
                         } else if (parts.length == 2) {
                             try {
                                 LlmClient selected = clients.apply(parts[1]);
+                                Agent selectedAgent = new Agent(selected, tools);
                                 client = selected;
-                                output.println("已切换到 " + client.getProviderName());
+                                agent = selectedAgent;
+                                output.println("已切换到 " + client.getProviderName() + "，已开始新会话");
                             } catch (ConfigException e) {
                                 output.println(e.getMessage());
                             }
@@ -87,34 +100,11 @@ public final class Main {
                             output.println("用法：/model 或 /model mock|deepseek");
                         }
                     } else {
-                        chat(client, line, output);
+                        ConsoleAgentListener listener = new ConsoleAgentListener(output);
+                        listener.finish(agent.run(line, new CancellationToken(), listener));
                     }
                 }
             }
-        }
-    }
-
-    private static void chat(LlmClient client, String input, PrintWriter output) {
-        try {
-            ChatResponse response = client.chat(List.of(Message.user(input)), List.of(), delta -> {
-                output.print(delta);
-                output.flush();
-            });
-            output.println();
-            if (response.hasToolCalls()) {
-                output.printf("模型返回 %d 个工具调用，本阶段尚不执行。%n", response.toolCalls().size());
-            }
-            String reason = response.finishReason();
-            if ("length".equals(reason)) {
-                output.println("回答因长度限制被截断。");
-            } else if ("content_filter".equals(reason)) {
-                output.println("模型响应受到内容过滤。");
-            } else if ("aborted".equals(reason) || "insufficient_system_resource".equals(reason)) {
-                output.println("模型未完成回答，请稍后重试。");
-            }
-        } catch (IOException failure) {
-            output.println();
-            output.println("请求失败：" + LlmFailureClassifier.describe(failure));
         }
     }
 

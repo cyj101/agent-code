@@ -43,7 +43,8 @@ class LlmRetryPolicyTest {
         policy.pause(policy.delayMillis(1, null));
         policy.pause(policy.delayMillis(2, null));
 
-        assertEquals(List.of(500L, 1000L), waits);
+        assertEquals(1500L, waits.stream().mapToLong(Long::longValue).sum());
+        assertTrue(waits.stream().allMatch(wait -> wait <= 100));
         assertEquals(3, policy.maxAttempts());
     }
 
@@ -64,6 +65,20 @@ class LlmRetryPolicyTest {
     void rejectsAttemptLimitsThatWouldExceedContract() {
         assertThrows(IllegalArgumentException.class,
                 () -> new LlmRetryPolicy(4, 0, 0, () -> 0.5, millis -> { }, CLOCK));
+    }
+
+    @Test
+    void tokenCancellationStopsRetryDelayAtNextSlice() {
+        var token = new cn.edu.sit.agent.runtime.CancellationToken();
+        List<Long> waits = new ArrayList<>();
+        LlmRetryPolicy policy = new LlmRetryPolicy(3, 500, 30_000, () -> 0.5, millis -> {
+            waits.add(millis);
+            token.cancel();
+        }, CLOCK);
+        try (var ignored = cn.edu.sit.agent.runtime.CancellationContext.bind(token)) {
+            assertThrows(InterruptedIOException.class, () -> policy.pause(30_000));
+        }
+        assertEquals(List.of(100L), waits);
     }
 
     private LlmRetryPolicy policy(double jitter) {

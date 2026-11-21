@@ -29,4 +29,13 @@ public final class Json {
     public static JsonNode parse(String json) throws JsonProcessingException {
         return MAPPER.readTree(json);
     }
+
+    /** For constant built-in schemas whose caller cannot declare a checked exception. */
+    public static JsonNode parseUnchecked(String json) {
+        try {
+            return parse(json);
+        } catch (JsonProcessingException e) {
+            throw new IllegalArgumentException("Invalid JSON definition");
+        }
+    }
 }

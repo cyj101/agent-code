@@ -1,10 +1,13 @@
 package cn.edu.sit.agent.llm;
 
 import cn.edu.sit.agent.config.AgentConfig;
+import cn.edu.sit.agent.runtime.CancellationContext;
+import cn.edu.sit.agent.runtime.CancellationToken;
 import cn.edu.sit.agent.util.Json;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import okhttp3.HttpUrl;
+import okhttp3.Call;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
@@ -95,6 +98,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
             try {
                 return executeAttempt(request, state);
             } catch (IOException failure) {
+                CancellationContext.throwIfCancelled();
                 if (attempt >= retryPolicy.maxAttempts() || state.delivered || !retryPolicy.isRetryable(failure)) {
                     throw failure;
                 }
@@ -156,7 +160,10 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
     }
 
     private ChatResponse executeAttempt(Request request, AttemptState state) throws IOException {
-        try (Response response = httpClient.newCall(request).execute()) {
+        Call call = httpClient.newCall(request);
+        try (CancellationToken.Registration ignored = CancellationContext.onCancel(call::cancel);
+             Response response = call.execute()) {
+            CancellationContext.throwIfCancelled();
             if (!response.isSuccessful()) {
                 throw LlmException.http(response.code(), response.header("Retry-After"));
             }
@@ -205,9 +212,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
     }
 
     private static void checkInterrupted() throws InterruptedIOException {
-        if (Thread.currentThread().isInterrupted()) {
-            throw new InterruptedIOException("LLM 请求被中断");
-        }
+        CancellationContext.throwIfCancelled();
     }
 
     private static LlmException protocolError() {

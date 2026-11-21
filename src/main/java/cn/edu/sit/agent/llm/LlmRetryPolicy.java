@@ -1,5 +1,7 @@
 package cn.edu.sit.agent.llm;
 
+import cn.edu.sit.agent.runtime.CancellationContext;
+
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.time.Clock;
@@ -57,14 +59,20 @@ final class LlmRetryPolicy {
     }
 
     void pause(long millis) throws InterruptedIOException {
-        if (Thread.currentThread().isInterrupted()) {
-            throw new InterruptedIOException("等待 LLM 重试时被中断");
-        }
-        try {
-            sleeper.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new InterruptedIOException("等待 LLM 重试时被中断");
+        long remaining = Math.max(0, millis);
+        while (true) {
+            CancellationContext.throwIfCancelled();
+            if (remaining == 0) {
+                return;
+            }
+            long slice = Math.min(100, remaining);
+            try {
+                sleeper.sleep(slice);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("等待 LLM 重试时被中断");
+            }
+            remaining -= slice;
         }
     }
 

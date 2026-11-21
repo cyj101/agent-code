@@ -41,5 +41,6 @@ class JsonTest {
         assertThrows(JsonProcessingException.class, () -> Json.read("[]", Example.class));
         assertThrows(JsonProcessingException.class, () -> Json.parse("{} {}"));
         assertThrows(JsonProcessingException.class, () -> Json.read("null false", Example.class));
+        assertThrows(IllegalArgumentException.class, () -> Json.parseUnchecked("{broken"));
     }
 }

@@ -1,6 +1,7 @@
 package cn.edu.sit.agent.llm;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
+import cn.edu.sit.agent.runtime.CancellationContext;
 
 import javax.net.ssl.SSLException;
 import java.io.EOFException;
@@ -18,7 +19,7 @@ public final class LlmFailureClassifier {
     }
 
     public static Category classify(IOException failure) {
-        if (Thread.currentThread().isInterrupted()) {
+        if (CancellationContext.isCancelled()) {
             return Category.CANCELLED;
         }
         if (failure instanceof LlmException typed) {

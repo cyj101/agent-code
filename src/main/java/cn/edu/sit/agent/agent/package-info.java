@@ -1,2 +1,2 @@
-/** Reserved for phase-02 agent execution. */
+/** Sequential ReAct execution, per-run budgets and repeat detection. */
 package cn.edu.sit.agent.agent;
