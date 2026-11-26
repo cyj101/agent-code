@@ -2,118 +2,105 @@ package cn.edu.sit.agent.tool;
 
 import cn.edu.sit.agent.llm.ToolCall;
 import cn.edu.sit.agent.llm.ToolSpec;
+import cn.edu.sit.agent.policy.PathGuard;
+import cn.edu.sit.agent.policy.PolicyException;
 import cn.edu.sit.agent.runtime.CancellationContext;
-import cn.edu.sit.agent.util.Json;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 
 import java.io.InterruptedIOException;
 import java.nio.file.AccessDeniedException;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-/** Sequential registry; basic argument checks only, without a full Schema engine. */
+/** Shared execution boundary. Batch scheduling remains a phase-09 responsibility. */
 public final class ToolRegistry {
+    public static final Set<String> PARALLEL_SAFE_TOOLS = Set.of("echo", "read_file", "list_dir");
     private final Map<String, Entry> tools = new TreeMap<>();
+    private final ToolArgumentValidator validator = new ToolArgumentValidator();
+    private final ReentrantReadWriteLock executionLock = new ReentrantReadWriteLock(true);
+    private final ToolResultOffloader offloader;
 
-    public void register(Tool tool) {
+    public ToolRegistry() { this(null); }
+    public ToolRegistry(ToolResultOffloader offloader) { this.offloader = offloader; }
+
+    public static ToolRegistry forProject(Path root) {
+        PathGuard guard = new PathGuard(root);
+        ToolRegistry registry = new ToolRegistry(new ToolResultOffloader(guard));
+        registry.register(new EchoTool());
+        registry.register(new ListDirTool(guard));
+        registry.register(new ReadFileTool(guard));
+        registry.register(new WriteFileTool(guard));
+        registry.register(new EditFileTool(guard));
+        registry.register(new ExecuteCommandTool(guard));
+        registry.register(new CreateProjectTool(guard));
+        return registry;
+    }
+
+    public synchronized void register(Tool tool) {
         Objects.requireNonNull(tool);
-        if (!tool.name().matches("[A-Za-z_][A-Za-z0-9_-]*")) {
-            throw new IllegalArgumentException("Invalid tool name");
-        }
+        if (!tool.name().matches("[A-Za-z_][A-Za-z0-9_-]*")) { throw new IllegalArgumentException("Invalid tool name"); }
         ToolSpec spec = new ToolSpec(tool.name(), tool.description(), tool.parameters());
         if (tools.putIfAbsent(spec.name(), new Entry(tool, spec)) != null) {
             throw new IllegalArgumentException("Tool already registered");
         }
     }
 
-    public Optional<Tool> find(String name) {
+    public synchronized Optional<Tool> find(String name) {
         Entry entry = tools.get(name);
         return entry == null ? Optional.empty() : Optional.of(entry.tool());
     }
 
-    public List<ToolSpec> definitions() {
-        return tools.values().stream().map(Entry::spec).toList();
-    }
+    public synchronized List<ToolSpec> definitions() { return tools.values().stream().map(Entry::spec).toList(); }
 
     public ToolExecutionResult execute(ToolCall call) throws InterruptedIOException {
         CancellationContext.throwIfCancelled();
-        Entry entry = tools.get(call.name());
-        if (entry == null) {
-            return ToolExecutionResult.of(call, "工具未注册", ToolExecutionResult.Error.UNKNOWN_TOOL);
-        }
+        Entry entry;
+        synchronized (this) { entry = tools.get(call.name()); }
+        if (entry == null) { return finish(ToolExecutionResult.of(call, "工具未注册", ToolExecutionResult.Error.UNKNOWN_TOOL)); }
         Map<String, Object> arguments;
+        try { arguments = validator.validate(call.arguments(), entry.spec().parameters()); }
+        catch (ToolException e) { return finish(ToolExecutionResult.of(call, e.getMessage(), e.error())); }
+        Lock lock = PARALLEL_SAFE_TOOLS.contains(call.name()) ? executionLock.readLock() : executionLock.writeLock();
+        boolean acquired = false;
         try {
-            JsonNode node = Json.parse(call.arguments());
-            if (node == null || !node.isObject() || !validArguments(node, entry.spec().parameters())) {
-                return invalid(call);
-            }
-            arguments = Json.read(call.arguments(), new TypeReference<>() { });
-        } catch (java.io.IOException e) {
-            return invalid(call);
-        }
-        try {
+            while (!(acquired = lock.tryLock(100, TimeUnit.MILLISECONDS))) { CancellationContext.throwIfCancelled(); }
             CancellationContext.throwIfCancelled();
-            String result = entry.tool().execute(arguments);
-            return ToolExecutionResult.of(call, result == null ? "" : result, ToolExecutionResult.Error.NONE);
+            try {
+                String result = entry.tool().execute(arguments);
+                return finish(ToolExecutionResult.of(call, result == null ? "" : result, ToolExecutionResult.Error.NONE));
+            } catch (ToolException e) {
+                return finish(ToolExecutionResult.of(call, e.getMessage(), e.error()));
+            } catch (PolicyException e) {
+                return finish(ToolExecutionResult.of(call, e.getMessage(), ToolExecutionResult.Error.PERMISSION));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new InterruptedIOException("工具执行被中断，结果未确认");
+            } catch (InterruptedIOException e) {
+                throw e;
+            } catch (AccessDeniedException | SecurityException e) {
+                return finish(ToolExecutionResult.of(call, "工具没有所需访问权限", ToolExecutionResult.Error.PERMISSION));
+            } catch (java.nio.charset.CharacterCodingException e) {
+                return finish(ToolExecutionResult.of(call, "文件不是有效的 UTF-8 文本，未改写文件", ToolExecutionResult.Error.INVALID_ARGUMENT));
+            } catch (IllegalArgumentException e) {
+                return finish(ToolExecutionResult.of(call, "参数不符合工具要求", ToolExecutionResult.Error.INVALID_ARGUMENT));
+            } catch (Exception e) {
+                return finish(ToolExecutionResult.of(call, "工具执行失败", ToolExecutionResult.Error.EXECUTION_ERROR));
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            throw new InterruptedIOException("工具执行被中断，结果未确认");
-        } catch (InterruptedIOException e) {
-            throw e;
-        } catch (AccessDeniedException | SecurityException e) {
-            return ToolExecutionResult.of(call, "工具没有所需访问权限", ToolExecutionResult.Error.PERMISSION);
-        } catch (IllegalArgumentException e) {
-            return invalid(call);
-        } catch (Exception e) {
-            return ToolExecutionResult.of(call, "工具执行失败", ToolExecutionResult.Error.EXECUTION_ERROR);
+            throw new InterruptedIOException("等待工具执行锁时被中断");
+        } finally {
+            if (acquired) { lock.unlock(); }
         }
     }
 
-    private static ToolExecutionResult invalid(ToolCall call) {
-        return ToolExecutionResult.of(call, "参数必须是 JSON 对象，并满足工具的必填字段和类型要求",
-                ToolExecutionResult.Error.INVALID_ARGUMENT);
-    }
-
-    private static boolean validArguments(JsonNode arguments, JsonNode schema) {
-        for (JsonNode required : schema.path("required")) {
-            if (!required.isTextual() || !arguments.has(required.textValue())) {
-                return false;
-            }
-        }
-        JsonNode properties = schema.path("properties");
-        var fields = arguments.fields();
-        while (fields.hasNext()) {
-            var field = fields.next();
-            JsonNode property = properties.path(field.getKey());
-            if (property.isMissingNode()) {
-                if (schema.has("additionalProperties") && schema.path("additionalProperties").isBoolean()
-                        && !schema.path("additionalProperties").booleanValue()) {
-                    return false;
-                }
-                continue;
-            }
-            JsonNode value = field.getValue();
-            boolean valid = switch (property.path("type").asText()) {
-                case "string" -> value.isTextual();
-                case "integer" -> value.isIntegralNumber();
-                case "number" -> value.isNumber();
-                case "boolean" -> value.isBoolean();
-                case "object" -> value.isObject();
-                case "array" -> value.isArray();
-                case "null" -> value.isNull();
-                case "" -> true;
-                default -> false;
-            };
-            if (!valid) {
-                return false;
-            }
-        }
-        return true;
-    }
-
+    private ToolExecutionResult finish(ToolExecutionResult result) { return offloader == null ? result : offloader.apply(result); }
     private record Entry(Tool tool, ToolSpec spec) { }
 }

@@ -136,6 +136,27 @@ class MainTest {
         assertTrue(output.toString().contains("第 2 轮"));
     }
 
+    @Test
+    void mockFileDemoActuallyEditsCompilesAndRunsInTemporaryProject() throws Exception {
+        java.nio.file.Files.createDirectory(directory.resolve("demo"));
+        java.nio.file.Files.copy(Path.of("demo/Hello.java"), directory.resolve("demo/Hello.java"));
+        AgentConfig config = AgentConfig.load(directory, Map.of());
+        StringWriter output = new StringWriter();
+        try (Scanner input = new Scanner("/model mock\n把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行\nexit\n")) {
+            Main.run(config, input, new PrintWriter(output, true), provider -> LlmClientFactory.create(provider, config), directory);
+        }
+        String text = output.toString();
+        assertTrue(text.contains("调用 read_file"), text);
+        assertTrue(text.contains("调用 edit_file"), text);
+        assertTrue(text.contains("-Hello World\n+Hello Agent"), text);
+        assertTrue(text.contains("调用 execute_command"), text);
+        assertTrue(text.contains("exit code: 0"), text);
+        assertTrue(text.contains("实际编译运行输出 Hello Agent"), text);
+        assertTrue(java.nio.file.Files.readString(directory.resolve("demo/Hello.java")).contains("Hello Agent"));
+        assertTrue(java.nio.file.Files.exists(directory.resolve("demo/Hello.class")));
+        assertTrue(java.nio.file.Files.readString(Path.of("demo/Hello.java")).contains("Hello World"));
+    }
+
     private LlmClient stub(ChatResponse response, IOException failure) {
         return new LlmClient() {
             @Override

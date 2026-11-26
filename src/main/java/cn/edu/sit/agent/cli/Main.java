@@ -6,8 +6,6 @@ import cn.edu.sit.agent.agent.Agent;
 import cn.edu.sit.agent.llm.LlmClient;
 import cn.edu.sit.agent.llm.LlmClientFactory;
 import cn.edu.sit.agent.runtime.CancellationToken;
-import cn.edu.sit.agent.tool.EchoTool;
-import cn.edu.sit.agent.tool.ListDirTool;
 import cn.edu.sit.agent.tool.ToolRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -50,9 +48,7 @@ public final class Main {
     static void run(AgentConfig config, Scanner input, PrintWriter output,
                     Function<String, LlmClient> clients, Path projectRoot) {
         LlmClient client = clients.apply(config.hasApiKey() ? config.getProvider() : "mock");
-        ToolRegistry tools = new ToolRegistry();
-        tools.register(new EchoTool());
-        tools.register(new ListDirTool(projectRoot));
+        ToolRegistry tools = ToolRegistry.forProject(projectRoot);
         Agent agent = new Agent(client, tools);
         output.printf("agent-backend v%s · Java %d · provider=%s · key=%s%n",
                 version(), Runtime.version().feature(), client.getProviderName(), config.maskedApiKey());
@@ -74,6 +70,7 @@ public final class Main {
                     output.println("   /model [mock|deepseek]   查看或切换模型");
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
                     output.println("   mock 演示：列出当前目录，或 echo 文本");
+                    output.println("   文件演示：把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行");
                 }
                 case "version" -> output.println("agent-backend v" + version());
                 case "exit" -> {

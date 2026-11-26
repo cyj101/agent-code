@@ -45,7 +45,7 @@ class ToolRegistryTest {
     }
 
     @Test
-    void listDirOnlyListsFixedRootAndDoesNotReadFilesOrTraverseChildren() throws Exception {
+    void listDirListsSafeDirectoriesWithoutReadingFileContentsOrRecursing() throws Exception {
         Files.writeString(directory.resolve("b.txt"), "secret-file-body");
         Files.createDirectory(directory.resolve("a-dir"));
         Files.writeString(directory.resolve("a-dir/child.txt"), "child-body");
@@ -57,10 +57,9 @@ class ToolRegistryTest {
         assertTrue(result.successful());
         assertEquals("[\"a-dir\",\"b.txt\"]", result.content());
         assertFalse(result.content().contains("secret-file-body"));
-        for (String path : List.of("..", "a-dir", directory.toString())) {
-            assertEquals(ToolExecutionResult.Error.INVALID_ARGUMENT,
-                    registry.execute(call("list_dir", Json.write(Map.of("path", path)))).error());
-        }
+        assertEquals(ToolExecutionResult.Error.PERMISSION, registry.execute(call("list_dir", "{\"path\":\"..\"}")).error());
+        assertEquals("[\"child.txt\"]", registry.execute(call("list_dir", "{\"path\":\"a-dir\"}")).content());
+        assertTrue(registry.execute(call("list_dir", Json.write(Map.of("path", directory.toString())))).successful());
     }
 
     @Test
