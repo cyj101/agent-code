@@ -72,6 +72,15 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
 
     @Override
     public final ChatResponse chat(List<Message> messages, List<ToolSpec> tools, StreamSink sink) throws IOException {
+        return request(messages, tools, sink, true);
+    }
+
+    @Override
+    public final ChatResponse chatOnce(List<Message> messages, List<ToolSpec> tools, StreamSink sink) throws IOException {
+        return request(messages, tools, sink, false);
+    }
+
+    private ChatResponse request(List<Message> messages, List<ToolSpec> tools, StreamSink sink, boolean allowRetry) throws IOException {
         if (!config.hasApiKey()) {
             throw new LlmException(LlmFailureClassifier.Category.AUTHENTICATION, "未配置 API Key");
         }
@@ -99,7 +108,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
                 return executeAttempt(request, state);
             } catch (IOException failure) {
                 CancellationContext.throwIfCancelled();
-                if (attempt >= retryPolicy.maxAttempts() || state.delivered || !retryPolicy.isRetryable(failure)) {
+                if (!allowRetry || attempt >= retryPolicy.maxAttempts() || state.delivered || !retryPolicy.isRetryable(failure)) {
                     throw failure;
                 }
                 String retryAfter = failure instanceof LlmException typed ? typed.retryAfter() : null;

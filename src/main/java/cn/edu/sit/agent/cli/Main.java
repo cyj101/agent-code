@@ -3,6 +3,7 @@ package cn.edu.sit.agent.cli;
 import cn.edu.sit.agent.config.AgentConfig;
 import cn.edu.sit.agent.config.ConfigException;
 import cn.edu.sit.agent.agent.Agent;
+import cn.edu.sit.agent.agent.PlanExecuteAgent;
 import cn.edu.sit.agent.llm.LlmClient;
 import cn.edu.sit.agent.llm.LlmClientFactory;
 import cn.edu.sit.agent.runtime.CancellationToken;
@@ -68,6 +69,8 @@ public final class Main {
                     output.println("   version   显示版本");
                     output.println("   exit      退出");
                     output.println("   /model [mock|deepseek]   查看或切换模型");
+                    output.println("   /plan <任务>   生成 DAG 计划，审阅后分批执行");
+                    output.println("   计划演示：/plan 读取 pom.xml、列出 src 结构，最后汇总");
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
                     output.println("   mock 演示：列出当前目录，或 echo 文本");
                     output.println("   文件演示：把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行");
@@ -79,7 +82,16 @@ public final class Main {
                 default -> {
                     if (line.startsWith("/")) {
                         String[] parts = line.split("\\s+");
-                        if (!"/model".equals(parts[0])) {
+                        if ("/plan".equals(parts[0])) {
+                            String goal = line.substring(5).strip();
+                            if (goal.isEmpty()) {
+                                output.println("用法：/plan <任务>");
+                            } else {
+                                ConsolePlanReview review = new ConsolePlanReview(input, output);
+                                PlanExecuteAgent planAgent = new PlanExecuteAgent(client, tools, review);
+                                output.println(planAgent.run(goal, new CancellationToken(), review).content());
+                            }
+                        } else if (!"/model".equals(parts[0])) {
                             output.println("未知命令，输入 help 查看帮助。");
                         } else if (parts.length == 1) {
                             output.printf("当前 provider=%s, model=%s%n", client.getProviderName(), client.getModelName());

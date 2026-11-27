@@ -7,6 +7,11 @@ import java.util.List;
 public interface LlmClient {
     ChatResponse chat(List<Message> messages, List<ToolSpec> tools, StreamSink sink) throws IOException;
 
+    /** A single attempt. Providers with transport retries must override this method. */
+    default ChatResponse chatOnce(List<Message> messages, List<ToolSpec> tools, StreamSink sink) throws IOException {
+        return chat(messages, tools, sink);
+    }
+
     default ChatResponse chat(List<Message> messages, List<ToolSpec> tools) throws IOException {
         return chat(messages, tools, StreamSink.NO_OP);
     }

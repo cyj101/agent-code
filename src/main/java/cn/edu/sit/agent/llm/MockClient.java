@@ -44,9 +44,15 @@ public final class MockClient implements LlmClient {
         if (text == null) {
             throw new LlmException(LlmFailureClassifier.Category.INVALID_REQUEST, "mock 需要一条用户文本消息");
         }
+        if (messages.get(0).content().startsWith("你是任务规划器。")) {
+            return plan(text);
+        }
         if (text.contains("不要再调用任何工具")) {
             return echo("已完成：已记录已有工具结果。\n已验证：以工具实际返回为准。"
                     + "\n未完成：安全阀已停止继续执行。\n下一步：调整策略或预算后继续。", sink);
+        }
+        if (text.startsWith("总目标：\n") && text.contains("\n当前任务：\n")) {
+            return planTask(text, messages, tools, sink);
         }
         Message last = messages.get(messages.size() - 1);
         if ("tool".equals(last.role()) && messages.size() - 1 > userIndex) {
@@ -103,6 +109,54 @@ public final class MockClient implements LlmClient {
 
     private static boolean hasTool(List<ToolSpec> tools, String name) {
         return tools != null && tools.stream().anyMatch(tool -> name.equals(tool.name()));
+    }
+
+    private ChatResponse plan(String request) throws IOException {
+        String goal = request.split("\n原计划：|\n在以下原计划上修改", 2)[0];
+        String original = goal.split("\n补充要求：", 2)[0].strip();
+        if (!original.equals("读取 pom.xml、列出 src 结构，最后汇总") && !original.equals("只读取 pom.xml")) {
+            throw new IOException("规划 mock 仅支持演示目标：读取 pom.xml、列出 src 结构，最后汇总；或只读取 pom.xml");
+        }
+        String[] feedbacks = goal.split("\n补充要求：");
+        for (int i = 1; i < feedbacks.length; i++) {
+            if (!feedbacks[i].strip().equals("只读取 pom.xml")) throw new IOException("规划 mock 的补充要求仅支持：只读取 pom.xml");
+        }
+        java.util.ArrayList<java.util.Map<String, Object>> tasks = new java.util.ArrayList<>();
+        tasks.add(planNode("task_1", "读取 pom.xml", "FILE_READ", List.of()));
+        boolean pomOnly = goal.contains("只读取 pom.xml");
+        if (!pomOnly) {
+            tasks.add(planNode("task_2", "列出 src/main 结构", "FILE_READ", List.of()));
+            tasks.add(planNode("task_3", "列出 src/test 结构", "FILE_READ", List.of()));
+        }
+        List<String> dependencies = tasks.stream().map(task -> (String) task.get("id")).toList();
+        tasks.add(planNode("task_5", "汇总以上结果", "ANALYSIS", dependencies));
+        return new ChatResponse(Json.write(java.util.Map.of("summary", "离线演示：读取项目资料并汇总", "tasks", tasks)),
+                "", List.of(), "stop", null);
+    }
+    private static java.util.Map<String, Object> planNode(String id, String description, String type, List<String> deps) {
+        return java.util.Map.of("id", id, "description", description, "type", type, "dependencies", deps);
+    }
+    private ChatResponse planTask(String input, List<Message> messages, List<ToolSpec> tools, StreamSink sink) throws IOException {
+        String task = input.substring(input.indexOf("\n当前任务：\n") + "\n当前任务：\n".length(), input.indexOf("\n直接依赖结果"));
+        Message last = messages.get(messages.size() - 1);
+        if ("tool".equals(last.role())) {
+            String wrapped = last.content();
+            JsonNode data = Json.parse(wrapped.substring(wrapped.indexOf('\n') + 1, wrapped.lastIndexOf("\n</tool_result>")));
+            String answer = data.path("successful").asBoolean() ? "实际结果：" : "工具未成功：";
+            // Plan demo responses are immediate, while still exercising the streaming callback.
+            answer += data.path("content").asText();
+            if (sink != null) sink.onContentDelta(answer);
+            return new ChatResponse(answer, "", List.of(), "stop", null);
+        }
+        if (task.endsWith("汇总以上结果")) {
+            String answer = "汇总（依据直接依赖的实际工具结果）：\n" + input.substring(input.indexOf("\n直接依赖结果"));
+            if (sink != null) sink.onContentDelta(answer);
+            return new ChatResponse(answer, "", List.of(), "stop", null);
+        }
+        if (task.endsWith("读取 pom.xml") && hasTool(tools, "read_file")) return toolCall("read_file", java.util.Map.of("path", "pom.xml"));
+        if (task.endsWith("列出 src/main 结构") && hasTool(tools, "list_dir")) return toolCall("list_dir", java.util.Map.of("path", "src/main"));
+        if (task.endsWith("列出 src/test 结构") && hasTool(tools, "list_dir")) return toolCall("list_dir", java.util.Map.of("path", "src/test"));
+        throw new IOException("mock 不支持此计划任务");
     }
 
     private static ChatResponse toolCall(String name, java.util.Map<String, Object> arguments) throws IOException {

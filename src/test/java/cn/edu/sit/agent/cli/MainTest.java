@@ -22,6 +22,54 @@ import java.util.Scanner;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MainTest {
+    @Test
+    void planDemoRunsActualFileToolsAndShowsSummaryOnce() throws Exception {
+        java.nio.file.Files.writeString(directory.resolve("pom.xml"), "<project>phase04-fixture</project>");
+        java.nio.file.Files.createDirectories(directory.resolve("src/main"));
+        java.nio.file.Files.createDirectories(directory.resolve("src/test"));
+        java.nio.file.Files.writeString(directory.resolve("src/main/real-main.txt"), "main");
+        java.nio.file.Files.writeString(directory.resolve("src/test/real-test.txt"), "test");
+        String text = runPlan("/plan 读取 pom.xml、列出 src 结构，最后汇总\n\nexit\n");
+        assertTrue(text.contains("4 个任务，2 批"), text);
+        assertTrue(text.contains("本轮并行执行 3 个任务"), text);
+        assertTrue(text.contains("phase04-fixture"), text);
+        assertTrue(text.contains("real-main.txt"), text);
+        assertTrue(text.contains("real-test.txt"), text);
+        assertTrue(text.contains("✅ 全部完成"), text);
+        assertEquals(1, text.split("汇总（依据直接依赖的实际工具结果）", -1).length - 1);
+    }
+    @Test
+    void planReviewCancelAndEofExecuteNoTools() {
+        for (String command : List.of("/plan 只读取 pom.xml\ncancel\nexit\n", "/plan 只读取 pom.xml\n")) {
+            String text = runPlan(command);
+            assertTrue(text.contains("已取消本次计划执行"), text);
+            assertFalse(text.contains("调用 read_file"), text);
+            assertFalse(text.contains("重新规划"), text);
+        }
+    }
+    @Test
+    void planSupplementRevisesThenRequiresAnotherConfirmation() {
+        String text = runPlan("/plan 读取 pom.xml、列出 src 结构，最后汇总\n只读取 pom.xml\ncancel\nexit\n");
+        assertTrue(text.contains("4 个任务，2 批"), text);
+        assertTrue(text.contains("2 个任务，2 批"), text);
+        assertEquals(2, text.split("回车执行 / 输入补充要求 / cancel", -1).length - 1);
+        assertFalse(text.contains("调用 read_file"), text);
+    }
+    @Test
+    void emptyPlanArgumentAndUnsupportedMockGoalFailLocally() {
+        String text = runPlan("/plan\n/plan unsupported\nexit\n");
+        assertTrue(text.contains("用法：/plan <任务>"), text);
+        assertTrue(text.contains("规划 mock 仅支持演示目标"), text);
+        assertFalse(text.contains("开始执行"), text);
+    }
+    private String runPlan(String commands) {
+        AgentConfig config = AgentConfig.load(directory, Map.of());
+        StringWriter output = new StringWriter();
+        try (Scanner input = new Scanner(commands)) {
+            Main.run(config, input, new PrintWriter(output, true), provider -> LlmClientFactory.create(provider, config), directory);
+        }
+        return output.toString();
+    }
     @TempDir
     Path directory;
 

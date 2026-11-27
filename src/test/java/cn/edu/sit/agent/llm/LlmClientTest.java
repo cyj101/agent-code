@@ -31,6 +31,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 import static org.junit.jupiter.api.Assertions.*;
 
 class LlmClientTest {
+    @Test
+    void plannerDoesNotRetryTransientHttpFailures() throws Exception {
+        for (int i = 0; i < 3; i++) server.enqueue(new MockResponse().setResponseCode(503).setBody("unavailable"));
+        assertThrows(IOException.class, () -> new cn.edu.sit.agent.plan.Planner(client()).createPlan("goal"));
+        assertEquals(1, server.getRequestCount());
+        JsonNode body = Json.parse(server.takeRequest().getBody().readUtf8());
+        assertFalse(body.has("tools"));
+        assertEquals(2, body.path("messages").size());
+    }
     private static final String TEST_KEY = "phase01-offline-test-key";
     private static final String DONE = "data: [DONE]\n\n";
     private static final LlmRetryPolicy NO_WAIT = new LlmRetryPolicy(3, 0, 0,
