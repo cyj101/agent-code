@@ -8,6 +8,9 @@ import cn.edu.sit.agent.llm.LlmClient;
 import cn.edu.sit.agent.llm.LlmClientFactory;
 import cn.edu.sit.agent.runtime.CancellationToken;
 import cn.edu.sit.agent.tool.ToolRegistry;
+import cn.edu.sit.agent.memory.*;
+import cn.edu.sit.agent.agent.AgentResult;
+import java.io.IOException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,7 +34,8 @@ public final class Main {
         try (Scanner input = new Scanner(System.console() == null
                 ? new InputStreamReader(System.in, StandardCharsets.UTF_8) : System.console().reader())) {
             PrintWriter output = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true);
-            run(AgentConfig.load(), input, output);
+            AgentConfig config = AgentConfig.load();
+            run(config, input, output, provider -> LlmClientFactory.create(provider, config), Path.of("."), StoragePaths.defaultRoot());
         } catch (ConfigException e) {
             LOG.error("启动失败：{}", e.getMessage());
             System.exit(1);
@@ -48,9 +52,20 @@ public final class Main {
 
     static void run(AgentConfig config, Scanner input, PrintWriter output,
                     Function<String, LlmClient> clients, Path projectRoot) {
+        run(config, input, output, clients, projectRoot, null);
+    }
+
+    static void run(AgentConfig config, Scanner input, PrintWriter output,
+                    Function<String, LlmClient> clients, Path projectRoot, Path dataRoot) {
         LlmClient client = clients.apply(config.hasApiKey() ? config.getProvider() : "mock");
         ToolRegistry tools = ToolRegistry.forProject(projectRoot);
-        Agent agent = new Agent(client, tools);
+        MemoryManager memory;
+        try { memory = dataRoot == null ? new MemoryManager(client) : MemoryManager.persistent(client, dataRoot, projectRoot); }
+        catch (IOException | RuntimeException e) {
+            output.println("持久化初始化失败，仅使用临时会话；/save 与 /resume 不可用。");
+            memory = new MemoryManager(client);
+        }
+        Agent agent = new Agent(client, tools, memory);
         output.printf("agent-backend v%s · Java %d · provider=%s · key=%s%n",
                 version(), Runtime.version().feature(), client.getProviderName(), config.maskedApiKey());
         LOG.debug("REPL 已就绪：{}", config);
@@ -70,6 +85,8 @@ public final class Main {
                     output.println("   exit      退出");
                     output.println("   /model [mock|deepseek]   查看或切换模型");
                     output.println("   /plan <任务>   生成 DAG 计划，审阅后分批执行");
+                    output.println("   /save [--global] <内容> · /memory [confirm <候选ID>] · /context");
+                    output.println("   /compact · /clear（保留本机历史与长期记忆） · /resume [会话ID]");
                     output.println("   计划演示：/plan 读取 pom.xml、列出 src 结构，最后汇总");
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
                     output.println("   mock 演示：列出当前目录，或 echo 文本");
@@ -82,14 +99,21 @@ public final class Main {
                 default -> {
                     if (line.startsWith("/")) {
                         String[] parts = line.split("\\s+");
-                        if ("/plan".equals(parts[0])) {
+                        if (MemoryCommands.matches(parts[0])) {
+                            MemoryCommands.execute(line, memory, tools.definitions(), output);
+                        } else if ("/plan".equals(parts[0])) {
                             String goal = line.substring(5).strip();
                             if (goal.isEmpty()) {
                                 output.println("用法：/plan <任务>");
                             } else {
                                 ConsolePlanReview review = new ConsolePlanReview(input, output);
-                                PlanExecuteAgent planAgent = new PlanExecuteAgent(client, tools, review);
-                                output.println(planAgent.run(goal, new CancellationToken(), review).content());
+                                PlanExecuteAgent planAgent = new PlanExecuteAgent(client, tools, review, 2, memory);
+                                var result = planAgent.run(goal, new CancellationToken(), review);
+                                memory.add(cn.edu.sit.agent.llm.Message.user(goal), ConversationHistory.Origin.USER);
+                                memory.add(cn.edu.sit.agent.llm.Message.assistant(result.content()), ConversationHistory.Origin.ASSISTANT);
+                                memory.endRun();
+                                output.println(result.content());
+                                if (result.status() == AgentResult.Status.COMPLETED) extract(memory, goal, output);
                             }
                         } else if (!"/model".equals(parts[0])) {
                             output.println("未知命令，输入 help 查看帮助。");
@@ -98,9 +122,12 @@ public final class Main {
                         } else if (parts.length == 2) {
                             try {
                                 LlmClient selected = clients.apply(parts[1]);
-                                Agent selectedAgent = new Agent(selected, tools);
+                                MemoryManager selectedMemory = memory.fork(selected, "main");
+                                Agent selectedAgent = new Agent(selected, tools, selectedMemory);
+                                selectedMemory.clear();
                                 client = selected;
                                 agent = selectedAgent;
+                                memory = selectedMemory;
                                 output.println("已切换到 " + client.getProviderName() + "，已开始新会话");
                             } catch (ConfigException e) {
                                 output.println(e.getMessage());
@@ -110,7 +137,10 @@ public final class Main {
                         }
                     } else {
                         ConsoleAgentListener listener = new ConsoleAgentListener(output);
-                        listener.finish(agent.run(line, new CancellationToken(), listener));
+                        var result = agent.run(line, new CancellationToken(), listener);
+                        listener.finish(result);
+                        if (result.status() == AgentResult.Status.COMPLETED) extract(memory, line, output);
+                        String notice = memory.drainNotice(); if (!notice.isEmpty()) output.println(notice);
                     }
                 }
             }
@@ -120,5 +150,12 @@ public final class Main {
     static String version() {
         String implementationVersion = Main.class.getPackage().getImplementationVersion();
         return implementationVersion == null ? "1.0-SNAPSHOT" : implementationVersion;
+    }
+
+    private static void extract(MemoryManager memory, String original, PrintWriter output) {
+        try {
+            int count = memory.extractCandidates(original);
+            if (count > 0) output.println("发现 " + count + " 条待确认记忆候选；/memory 查看，确认前不会注入。");
+        } catch (IOException | RuntimeException e) { output.println("自动候选提取未完成，不影响本次任务结果。"); }
     }
 }

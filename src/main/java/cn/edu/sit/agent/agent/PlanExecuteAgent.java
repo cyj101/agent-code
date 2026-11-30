@@ -4,6 +4,7 @@ import cn.edu.sit.agent.llm.*;
 import cn.edu.sit.agent.plan.*;
 import cn.edu.sit.agent.runtime.*;
 import cn.edu.sit.agent.tool.*;
+import cn.edu.sit.agent.memory.MemoryManager;
 import java.io.IOException;
 import java.util.*;
 import java.util.concurrent.*;
@@ -34,17 +35,22 @@ public final class PlanExecuteAgent {
     private final Planner planner;
     private final ReviewHandler review;
     private final int maxReplans;
+    private final MemoryManager memory;
 
     public PlanExecuteAgent(LlmClient client, ToolRegistry tools, ReviewHandler review) {
         this(client, tools, review, 2);
     }
     public PlanExecuteAgent(LlmClient client, ToolRegistry tools, ReviewHandler review, int maxReplans) {
+        this(client, tools, review, maxReplans, null);
+    }
+    public PlanExecuteAgent(LlmClient client, ToolRegistry tools, ReviewHandler review, int maxReplans, MemoryManager memory) {
         this.client = Objects.requireNonNull(client);
         this.tools = Objects.requireNonNull(tools);
-        this.planner = new Planner(client);
+        this.planner = new Planner(client, memory);
         this.review = Objects.requireNonNull(review);
         if (maxReplans < 0) throw new IllegalArgumentException("重规划上限不得小于 0");
         this.maxReplans = maxReplans;
+        this.memory = memory;
     }
 
     public Result run(String goal, CancellationToken token, Listener listener) {
@@ -189,7 +195,9 @@ public final class PlanExecuteAgent {
     private Outcome executeTask(ExecutionPlan plan, Task task, CancellationToken token) {
         TaskOutput output = new TaskOutput();
         try (CancellationContext.Scope ignored = CancellationContext.bind(token)) {
-            AgentResult result = new Agent(client, tools).run(buildTaskContext(plan, task), token, output);
+            Agent agent = memory == null ? new Agent(client, tools)
+                    : new Agent(client, tools, memory.fork(client, plan.getId() + "/" + task.getId()));
+            AgentResult result = agent.run(buildTaskContext(plan, task), token, output);
             if (!output.lastText.toString().equals(result.content())) output.text.append(result.content());
             return new Outcome(task, result, output.text.toString(), String.join("；", output.errors));
         } catch (RuntimeException e) {

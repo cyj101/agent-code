@@ -57,12 +57,14 @@ public final class PathGuard {
                 if (current == null || !current.startsWith(root)) {
                     throw new PolicyException("路径越界：不允许跳出项目根目录");
                 }
-                if (Files.exists(current, LinkOption.NOFOLLOW_LINKS)) {
-                    current = current.toRealPath();
-                    if (!current.startsWith(root)) { throw new PolicyException("路径越界：链接指向项目外部"); }
-                } else if (!Files.notExists(current, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new PolicyException("无法确认目标路径的访问权限");
+                try {
+                    // One metadata read avoids exists=false/notExists=false when another thread creates the path in between.
+                    Files.readAttributes(current, java.nio.file.attribute.BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+                } catch (java.nio.file.NoSuchFileException missing) {
+                    continue;
                 }
+                current = current.toRealPath();
+                if (!current.startsWith(root)) { throw new PolicyException("路径越界：链接指向项目外部"); }
             }
             return current.normalize();
         } catch (InvalidPathException e) {

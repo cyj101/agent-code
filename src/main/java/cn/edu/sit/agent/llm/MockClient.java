@@ -16,7 +16,7 @@ public final class MockClient implements LlmClient {
         this(20);
     }
 
-    MockClient(long delayMillis) {
+    public MockClient(long delayMillis) {
         if (delayMillis < 0) {
             throw new IllegalArgumentException("Delay must not be negative");
         }
@@ -44,6 +44,15 @@ public final class MockClient implements LlmClient {
         if (text == null) {
             throw new LlmException(LlmFailureClassifier.Category.INVALID_REQUEST, "mock 需要一条用户文本消息");
         }
+        if (messages.get(0).content().startsWith("你是对话摘要助手。")) {
+            String summary = String.join("\n", List.of("## 当前目标与成功条件", "离线摘要仅保留资料预览；当前请求以未压缩原文为准。",
+                    "## 用户要求与已确认决定", "资料预览：" + text.substring(0, Math.min(180, text.length())),
+                    "## 已完成工作及证据", "操作状态以程序保留的执行证据及会话记录为准。", "## 未解决问题与下一步", "继续当前请求；外部状态需重新核实。"));
+            return new ChatResponse(summary, "", List.of(), "stop", null);
+        }
+        if (messages.get(0).content().startsWith("你只抽取用户明确陈述的稳定事实。")) {
+            return new ChatResponse(Json.write(java.util.Map.of("facts", List.of(java.util.Map.of("quote", text)))), "", List.of(), "stop", null);
+        }
         if (messages.get(0).content().startsWith("你是任务规划器。")) {
             return plan(text);
         }
@@ -53,6 +62,17 @@ public final class MockClient implements LlmClient {
         }
         if (text.startsWith("总目标：\n") && text.contains("\n当前任务：\n")) {
             return planTask(text, messages, tools, sink);
+        }
+        if (text.contains("JDK") && (text.contains("哪个") || text.contains("版本"))) {
+            String system = messages.get(0).content();
+            int section = system.indexOf("## Project Context\n");
+            if (section >= 0) {
+                var matcher = java.util.regex.Pattern.compile("<tool_result tool=\"memory\" trust=\"untrusted-data\">\\n(.*?)\\n</tool_result>", java.util.regex.Pattern.DOTALL).matcher(system.substring(section));
+                while (matcher.find()) {
+                    String fact = matcher.group(1);
+                    if (fact.contains("JDK")) return echo("依据用户显式保存的长期记忆：" + fact, sink);
+                }
+            }
         }
         Message last = messages.get(messages.size() - 1);
         if ("tool".equals(last.role()) && messages.size() - 1 > userIndex) {
