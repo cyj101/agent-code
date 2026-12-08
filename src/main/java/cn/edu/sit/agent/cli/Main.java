@@ -6,6 +6,10 @@ import cn.edu.sit.agent.agent.Agent;
 import cn.edu.sit.agent.agent.PlanExecuteAgent;
 import cn.edu.sit.agent.llm.LlmClient;
 import cn.edu.sit.agent.llm.LlmClientFactory;
+import cn.edu.sit.agent.policy.PathGuard;
+import cn.edu.sit.agent.rag.CodeIndex;
+import cn.edu.sit.agent.rag.CodeRetriever;
+import cn.edu.sit.agent.rag.EmbeddingClient;
 import cn.edu.sit.agent.runtime.CancellationToken;
 import cn.edu.sit.agent.tool.ToolRegistry;
 import cn.edu.sit.agent.memory.*;
@@ -58,7 +62,9 @@ public final class Main {
     static void run(AgentConfig config, Scanner input, PrintWriter output,
                     Function<String, LlmClient> clients, Path projectRoot, Path dataRoot) {
         LlmClient client = clients.apply(config.hasApiKey() ? config.getProvider() : "mock");
-        ToolRegistry tools = ToolRegistry.forProject(projectRoot);
+        CodeIndex codeIndex = createIndex(config, projectRoot, dataRoot, output);
+        CodeRetriever codeRetriever = codeIndex == null ? null : new CodeRetriever(codeIndex);
+        ToolRegistry tools = ToolRegistry.forProject(projectRoot, codeRetriever);
         MemoryManager memory;
         try { memory = dataRoot == null ? new MemoryManager(client) : MemoryManager.persistent(client, dataRoot, projectRoot); }
         catch (IOException | RuntimeException e) {
@@ -87,6 +93,7 @@ public final class Main {
                     output.println("   /plan <任务>   生成 DAG 计划，审阅后分批执行");
                     output.println("   /save [--global] <内容> · /memory [confirm <候选ID>] · /context");
                     output.println("   /compact · /clear（保留本机历史与长期记忆） · /resume [会话ID]");
+                    output.println("   /index · /search <问题> · /graph <类或方法名>");
                     output.println("   计划演示：/plan 读取 pom.xml、列出 src 结构，最后汇总");
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
                     output.println("   mock 演示：列出当前目录，或 echo 文本");
@@ -101,6 +108,8 @@ public final class Main {
                         String[] parts = line.split("\\s+");
                         if (MemoryCommands.matches(parts[0])) {
                             MemoryCommands.execute(line, memory, tools.definitions(), output);
+                        } else if (RagCommands.matches(parts[0])) {
+                            RagCommands.execute(line, codeIndex, codeRetriever, output);
                         } else if ("/plan".equals(parts[0])) {
                             String goal = line.substring(5).strip();
                             if (goal.isEmpty()) {
@@ -150,6 +159,18 @@ public final class Main {
     static String version() {
         String implementationVersion = Main.class.getPackage().getImplementationVersion();
         return implementationVersion == null ? "1.0-SNAPSHOT" : implementationVersion;
+    }
+
+    private static CodeIndex createIndex(AgentConfig config, Path projectRoot, Path dataRoot, PrintWriter output) {
+        if (dataRoot == null) return null;
+        var settings = config.embedding();
+        try {
+            var embedding = new EmbeddingClient(settings.provider(), settings.model(), settings.baseUrl(), settings.apiKey());
+            return new CodeIndex(new PathGuard(projectRoot), dataRoot, embedding);
+        } catch (IllegalArgumentException invalid) {
+            output.println("代码索引不可用。 " + invalid.getMessage());
+            return null;
+        }
     }
 
     private static void extract(MemoryManager memory, String original, PrintWriter output) {

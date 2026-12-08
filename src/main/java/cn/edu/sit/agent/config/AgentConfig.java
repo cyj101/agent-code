@@ -21,12 +21,14 @@ public final class AgentConfig {
     private final String baseUrl;
     private final String model;
     private final Path agentHome;
+    private final EmbeddingSettings embedding;
 
-    private AgentConfig(String apiKey, String baseUrl, String model, Path agentHome) {
+    private AgentConfig(String apiKey, String baseUrl, String model, Path agentHome, EmbeddingSettings embedding) {
         this.apiKey = apiKey;
         this.baseUrl = baseUrl;
         this.model = model;
         this.agentHome = agentHome;
+        this.embedding = embedding;
     }
 
     public static AgentConfig load() {
@@ -59,7 +61,12 @@ public final class AgentConfig {
         } catch (InvalidPathException e) {
             throw new ConfigException("AGENT_HOME 不是有效路径");
         }
-        return new AgentConfig(apiKey, baseUrl, model, agentHome);
+        var embedding = new EmbeddingSettings(
+                firstNonBlank(environment.get("EMBEDDING_PROVIDER"), dotEnv.get("EMBEDDING_PROVIDER"), "dummy"),
+                firstNonBlank(environment.get("EMBEDDING_MODEL"), dotEnv.get("EMBEDDING_MODEL")),
+                firstNonBlank(environment.get("EMBEDDING_BASE_URL"), dotEnv.get("EMBEDDING_BASE_URL")),
+                firstNonBlank(environment.get("EMBEDDING_API_KEY"), dotEnv.get("EMBEDDING_API_KEY")));
+        return new AgentConfig(apiKey, baseUrl, model, agentHome, embedding);
     }
 
     private static Map<String, String> readDotEnv(Path file) {
@@ -172,6 +179,17 @@ public final class AgentConfig {
 
     public Path getAgentHome() {
         return agentHome;
+    }
+
+    public EmbeddingSettings embedding() {
+        return embedding;
+    }
+
+    public record EmbeddingSettings(String provider, String model, String baseUrl, String apiKey) {
+        @Override
+        public String toString() {
+            return "EmbeddingSettings{provider=" + provider + ", key=" + (apiKey == null ? "未配置" : "****") + "}";
+        }
     }
 
     public String maskedApiKey() {

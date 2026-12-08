@@ -4,6 +4,7 @@ import cn.edu.sit.agent.llm.ToolCall;
 import cn.edu.sit.agent.llm.ToolSpec;
 import cn.edu.sit.agent.policy.PathGuard;
 import cn.edu.sit.agent.policy.PolicyException;
+import cn.edu.sit.agent.rag.CodeRetriever;
 import cn.edu.sit.agent.runtime.CancellationContext;
 
 import java.io.InterruptedIOException;
@@ -19,19 +20,39 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
-/** Shared execution boundary. Batch scheduling remains a phase-09 responsibility. */
-public final class ToolRegistry {
+/**
+ * Shared execution boundary. Batch scheduling remains a phase-09 responsibility.
+ */
+public final class ToolRegistry
+{
     public static final Set<String> PARALLEL_SAFE_TOOLS = Set.of("echo", "read_file", "list_dir");
     private final Map<String, Entry> tools = new TreeMap<>();
     private final ToolArgumentValidator validator = new ToolArgumentValidator();
     private final ReentrantReadWriteLock executionLock = new ReentrantReadWriteLock(true);
     private final ToolResultOffloader offloader;
 
-    public ToolRegistry() { this(null); }
-    public ToolRegistry(ToolResultOffloader offloader) { this.offloader = offloader; }
+    public ToolRegistry()
+    {
+        this(null);
+    }
 
-    public static ToolRegistry forProject(Path root) {
+    public ToolRegistry(ToolResultOffloader offloader)
+    {
+        this.offloader = offloader;
+    }
+
+    public static ToolRegistry forProject(Path root)
+    {
+        return forProject(root, null);
+    }
+
+    public static ToolRegistry forProject(Path root, CodeRetriever retriever)
+    {
         PathGuard guard = new PathGuard(root);
+        if (retriever != null && !guard.root().equals(retriever.projectRoot()))
+        {
+            throw new IllegalArgumentException("代码索引与工具的项目根目录不一致");
+        }
         ToolRegistry registry = new ToolRegistry(new ToolResultOffloader(guard));
         registry.register(new EchoTool());
         registry.register(new ListDirTool(guard));
@@ -40,67 +61,115 @@ public final class ToolRegistry {
         registry.register(new EditFileTool(guard));
         registry.register(new ExecuteCommandTool(guard));
         registry.register(new CreateProjectTool(guard));
+        registry.register(new GlobFilesTool(guard));
+        registry.register(new GrepCodeTool(guard));
+        registry.register(new SearchCodeTool(retriever));
         return registry;
     }
 
-    public synchronized void register(Tool tool) {
+    public synchronized void register(Tool tool)
+    {
         Objects.requireNonNull(tool);
-        if (!tool.name().matches("[A-Za-z_][A-Za-z0-9_-]*")) { throw new IllegalArgumentException("Invalid tool name"); }
+        if (!tool.name().matches("[A-Za-z_][A-Za-z0-9_-]*"))
+        {
+            throw new IllegalArgumentException("Invalid tool name");
+        }
         ToolSpec spec = new ToolSpec(tool.name(), tool.description(), tool.parameters());
-        if (tools.putIfAbsent(spec.name(), new Entry(tool, spec)) != null) {
+        if (tools.putIfAbsent(spec.name(), new Entry(tool, spec)) != null)
+        {
             throw new IllegalArgumentException("Tool already registered");
         }
     }
 
-    public synchronized Optional<Tool> find(String name) {
+    public synchronized Optional<Tool> find(String name)
+    {
         Entry entry = tools.get(name);
         return entry == null ? Optional.empty() : Optional.of(entry.tool());
     }
 
-    public synchronized List<ToolSpec> definitions() { return tools.values().stream().map(Entry::spec).toList(); }
+    public synchronized List<ToolSpec> definitions()
+    {
+        return tools.values().stream().map(Entry::spec).toList();
+    }
 
-    public ToolExecutionResult execute(ToolCall call) throws InterruptedIOException {
+    public ToolExecutionResult execute(ToolCall call) throws InterruptedIOException
+    {
         CancellationContext.throwIfCancelled();
         Entry entry;
-        synchronized (this) { entry = tools.get(call.name()); }
-        if (entry == null) { return finish(ToolExecutionResult.of(call, "工具未注册", ToolExecutionResult.Error.UNKNOWN_TOOL)); }
+        synchronized (this)
+        {
+            entry = tools.get(call.name());
+        }
+        if (entry == null)
+        {
+            return finish(ToolExecutionResult.of(call, "工具未注册", ToolExecutionResult.Error.UNKNOWN_TOOL));
+        }
         Map<String, Object> arguments;
-        try { arguments = validator.validate(call.arguments(), entry.spec().parameters()); }
-        catch (ToolException e) { return finish(ToolExecutionResult.of(call, e.getMessage(), e.error())); }
+        try
+        {
+            arguments = validator.validate(call.arguments(), entry.spec().parameters());
+        } catch (ToolException e)
+        {
+            return finish(ToolExecutionResult.of(call, e.getMessage(), e.error()));
+        }
         Lock lock = PARALLEL_SAFE_TOOLS.contains(call.name()) ? executionLock.readLock() : executionLock.writeLock();
         boolean acquired = false;
-        try {
-            while (!(acquired = lock.tryLock(100, TimeUnit.MILLISECONDS))) { CancellationContext.throwIfCancelled(); }
+        try
+        {
+            while (!(acquired = lock.tryLock(100, TimeUnit.MILLISECONDS)))
+            {
+                CancellationContext.throwIfCancelled();
+            }
             CancellationContext.throwIfCancelled();
-            try {
+            try
+            {
                 String result = entry.tool().execute(arguments);
                 return finish(ToolExecutionResult.of(call, result == null ? "" : result, ToolExecutionResult.Error.NONE));
-            } catch (ToolException e) {
+            } catch (ToolException e)
+            {
                 return finish(ToolExecutionResult.of(call, e.getMessage(), e.error()));
-            } catch (PolicyException e) {
+            } catch (PolicyException e)
+            {
                 return finish(ToolExecutionResult.of(call, e.getMessage(), ToolExecutionResult.Error.PERMISSION));
-            } catch (InterruptedException e) {
+            } catch (InterruptedException e)
+            {
                 Thread.currentThread().interrupt();
                 throw new InterruptedIOException("工具执行被中断，结果未确认");
-            } catch (InterruptedIOException e) {
+            } catch (InterruptedIOException e)
+            {
                 throw e;
-            } catch (AccessDeniedException | SecurityException e) {
+            } catch (AccessDeniedException | SecurityException e)
+            {
                 return finish(ToolExecutionResult.of(call, "工具没有所需访问权限", ToolExecutionResult.Error.PERMISSION));
-            } catch (java.nio.charset.CharacterCodingException e) {
+            } catch (java.nio.charset.CharacterCodingException e)
+            {
                 return finish(ToolExecutionResult.of(call, "文件不是有效的 UTF-8 文本，未改写文件", ToolExecutionResult.Error.INVALID_ARGUMENT));
-            } catch (IllegalArgumentException e) {
+            } catch (IllegalArgumentException e)
+            {
                 return finish(ToolExecutionResult.of(call, "参数不符合工具要求", ToolExecutionResult.Error.INVALID_ARGUMENT));
-            } catch (Exception e) {
+            } catch (Exception e)
+            {
                 return finish(ToolExecutionResult.of(call, "工具执行失败", ToolExecutionResult.Error.EXECUTION_ERROR));
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException e)
+        {
             Thread.currentThread().interrupt();
             throw new InterruptedIOException("等待工具执行锁时被中断");
-        } finally {
-            if (acquired) { lock.unlock(); }
+        } finally
+        {
+            if (acquired)
+            {
+                lock.unlock();
+            }
         }
     }
 
-    private ToolExecutionResult finish(ToolExecutionResult result) { return offloader == null ? result : offloader.apply(result); }
-    private record Entry(Tool tool, ToolSpec spec) { }
+    private ToolExecutionResult finish(ToolExecutionResult result)
+    {
+        return offloader == null ? result : offloader.apply(result);
+    }
+
+    private record Entry(Tool tool, ToolSpec spec)
+    {
+    }
 }
