@@ -28,8 +28,9 @@ public final class ToolRegistry
     public static final Set<String> PARALLEL_SAFE_TOOLS = Set.of("echo", "read_file", "list_dir");
     private final Map<String, Entry> tools = new TreeMap<>();
     private final ToolArgumentValidator validator = new ToolArgumentValidator();
-    private final ReentrantReadWriteLock executionLock = new ReentrantReadWriteLock(true);
+    private final ReentrantReadWriteLock executionLock;
     private final ToolResultOffloader offloader;
+    private final boolean restricted;
 
     public ToolRegistry()
     {
@@ -38,7 +39,25 @@ public final class ToolRegistry
 
     public ToolRegistry(ToolResultOffloader offloader)
     {
+        this(offloader, new ReentrantReadWriteLock(true), false);
+    }
+
+    private ToolRegistry(ToolResultOffloader offloader, ReentrantReadWriteLock executionLock, boolean restricted)
+    {
         this.offloader = offloader;
+        this.executionLock = executionLock;
+        this.restricted = restricted;
+    }
+
+    /** A fixed capability snapshot sharing the original registry's project execution lock. */
+    public synchronized ToolRegistry restrictedTo(Set<String> allowed)
+    {
+        Set<String> names = Set.copyOf(allowed);
+        ToolRegistry view = new ToolRegistry(offloader, executionLock, true);
+        tools.forEach((name, entry) -> {
+            if (names.contains(name)) view.tools.put(name, entry);
+        });
+        return view;
     }
 
     public static ToolRegistry forProject(Path root)
@@ -69,6 +88,7 @@ public final class ToolRegistry
 
     public synchronized void register(Tool tool)
     {
+        if (restricted) throw new UnsupportedOperationException("受限工具策略不可修改");
         Objects.requireNonNull(tool);
         if (!tool.name().matches("[A-Za-z_][A-Za-z0-9_-]*"))
         {
@@ -102,6 +122,8 @@ public final class ToolRegistry
         }
         if (entry == null)
         {
+            if (restricted)
+                return ToolExecutionResult.of(call, "当前角色无权使用该工具", ToolExecutionResult.Error.PERMISSION);
             return finish(ToolExecutionResult.of(call, "工具未注册", ToolExecutionResult.Error.UNKNOWN_TOOL));
         }
         Map<String, Object> arguments;

@@ -56,6 +56,13 @@ public final class MockClient implements LlmClient {
         if (messages.get(0).content().startsWith("你是任务规划器。")) {
             return plan(text);
         }
+        boolean finalizing = text.startsWith(cn.edu.sit.agent.memory.InternalUserMessages.RUNAWAY_REMINDER_PREFIX)
+                && text.contains("不要再调用任何工具");
+        if (!finalizing) {
+            ChatResponse team = TeamMockReplies.reply(messages.get(0).content(), text,
+                    messages.get(messages.size() - 1), tools);
+            if (team != null) return team;
+        }
         if (text.contains("不要再调用任何工具")) {
             return echo("已完成：已记录已有工具结果。\n已验证：以工具实际返回为准。"
                     + "\n未完成：安全阀已停止继续执行。\n下一步：调整策略或预算后继续。", sink);
@@ -179,7 +186,7 @@ public final class MockClient implements LlmClient {
         throw new IOException("mock 不支持此计划任务");
     }
 
-    private static ChatResponse toolCall(String name, java.util.Map<String, Object> arguments) throws IOException {
+    static ChatResponse toolCall(String name, java.util.Map<String, Object> arguments) throws IOException {
         return new ChatResponse("", "", List.of(new ToolCall("mock_" + java.util.UUID.randomUUID(),
                 name, Json.write(arguments))), "tool_calls", null);
     }

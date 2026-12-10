@@ -91,6 +91,7 @@ public final class Main {
                     output.println("   exit      退出");
                     output.println("   /model [mock|deepseek]   查看或切换模型");
                     output.println("   /plan <任务>   生成 DAG 计划，审阅后分批执行");
+                    output.println("   /team <任务>   规划、分工执行并复核");
                     output.println("   /save [--global] <内容> · /memory [confirm <候选ID>] · /context");
                     output.println("   /compact · /clear（保留本机历史与长期记忆） · /resume [会话ID]");
                     output.println("   /index · /search <问题> · /graph <类或方法名>");
@@ -110,6 +111,14 @@ public final class Main {
                             MemoryCommands.execute(line, memory, tools.definitions(), output);
                         } else if (RagCommands.matches(parts[0])) {
                             RagCommands.execute(line, codeIndex, codeRetriever, output);
+                        } else if ("/team".equals(parts[0])) {
+                            String goal = line.substring(5).strip();
+                            if (goal.isEmpty()) {
+                                output.println("用法：/team <任务>");
+                            } else {
+                                var status = TeamCommands.run(goal, client, tools, memory, output);
+                                if (status == AgentResult.Status.COMPLETED) extract(memory, goal, output);
+                            }
                         } else if ("/plan".equals(parts[0])) {
                             String goal = line.substring(5).strip();
                             if (goal.isEmpty()) {
