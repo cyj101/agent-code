@@ -275,7 +275,8 @@ final class ToolBatchExecutor
                     reportResult(job, result);
                 }
                 if (job.invoked && registry.mayChangeState(job.call.name())
-                        && (result.error() == ToolExecutionResult.Error.TIMEOUT || result.error() == ToolExecutionResult.Error.CANCELLED))
+                        && (result.error() == ToolExecutionResult.Error.TIMEOUT || result.error() == ToolExecutionResult.Error.CANCELLED
+                        || result.error() == ToolExecutionResult.Error.UNCONFIRMED))
                 {
                     uncertain = true;
                 }

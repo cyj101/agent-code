@@ -72,7 +72,8 @@ public final class HitlToolRegistry
         var risk = ApprovalPolicy.risk(call.name());
         ToolCall effective = call;
         Prepared prepared;
-        String preview = "execute_command".equals(call.name()) ? "command=[hidden]" : "file-operation";
+        String preview = call.name().startsWith("mcp__") ? "mcp-operation"
+                : "execute_command".equals(call.name()) ? "command=[hidden]" : "file-operation";
         Approver approver = Approver.policy;
         String decisionText = "";
         try
@@ -82,8 +83,8 @@ public final class HitlToolRegistry
             var token = CancellationContext.taskToken();
             TaskScope state = token == null ? null : active.get(token);
             if (state == null) state = new TaskScope(policy);
-            String command = (String) prepared.arguments().get("command");
-            boolean auto = command != null && state.policy == ApprovalPolicy.AUTO;
+            boolean auto = "execute_command".equals(call.name()) && state.policy == ApprovalPolicy.AUTO;
+            String command = auto ? (String) prepared.arguments().get("command") : null;
             if (state.allowed(call.name()))
             {
                 approver = Approver.hitl;
@@ -224,6 +225,7 @@ public final class HitlToolRegistry
     // Preserve operation metadata without duplicating file contents or arbitrary command arguments.
     private static String argumentsPreview(String tool, Map<String, Object> arguments)
     {
+        if (tool.startsWith("mcp__")) return "mcp-operation";
         if ("execute_command".equals(tool))
         {
             String command = ((String) arguments.get("command")).strip();

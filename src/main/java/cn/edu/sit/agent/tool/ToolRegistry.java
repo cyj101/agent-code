@@ -126,6 +126,29 @@ public final class ToolRegistry
         }
     }
 
+    /** Atomically publishes one server generation. A stale manager cannot replace another owner's tools. */
+    public synchronized void replaceMcpTools(List<? extends Tool> previous, List<? extends Tool> replacement)
+    {
+        if (restricted) throw new UnsupportedOperationException("受限工具策略不可修改");
+        var owned = new java.util.HashSet<String>();
+        for (Tool prior : previous) {
+            Entry entry = tools.get(prior.name());
+            if (!prior.name().startsWith("mcp__") || entry == null || entry.tool() != prior)
+                throw new IllegalArgumentException("MCP 工具注册已变化");
+            owned.add(prior.name());
+        }
+        var next = new TreeMap<String, Entry>();
+        for (Tool tool : replacement) {
+            String name = tool.name();
+            if (!name.matches("mcp__[A-Za-z0-9_-]+") || name.length() > 64
+                    || tools.containsKey(name) && !owned.contains(name)
+                    || next.putIfAbsent(name, new Entry(tool, new ToolSpec(name, tool.description(), tool.parameters()))) != null)
+                throw new IllegalArgumentException("MCP 工具名称无效或冲突");
+        }
+        owned.forEach(tools::remove);
+        tools.putAll(next);
+    }
+
     public synchronized Optional<Tool> find(String name)
     {
         Entry entry = tools.get(name);
@@ -175,6 +198,8 @@ public final class ToolRegistry
         {
             entry = tools.get(call.name());
         }
+        if (entry != null && hitl == null && call.name().startsWith("mcp__"))
+            return ToolExecutionResult.of(call, "MCP 工具需要人工审批。", ToolExecutionResult.Error.APPROVAL_REQUIRED);
         if (hitl != null && hitl.applies(call.name()))
         {
             return hitl.execute(call, candidate -> prepare(entry, candidate),

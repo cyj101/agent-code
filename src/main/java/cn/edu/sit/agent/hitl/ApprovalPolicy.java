@@ -14,6 +14,7 @@ public enum ApprovalPolicy
 
     public static Risk risk(String tool)
     {
+        if (tool.startsWith("mcp__")) return Risk.MEDIUM;
         return switch (tool)
         {
             case "execute_command" -> Risk.HIGH;
