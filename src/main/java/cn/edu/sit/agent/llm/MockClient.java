@@ -91,6 +91,9 @@ public final class MockClient implements LlmClient {
             int end = wrapped.lastIndexOf("\n</tool_result>");
             if (start >= 0 && end > start) {
                 JsonNode data = Json.parse(wrapped.substring(start + 1, end));
+                if ("web_search".equals(data.path("tool").asText()) && data.path("successful").asBoolean()) {
+                    return echo(searchDemo(Json.parse(data.path("content").asText())), sink);
+                }
                 if (text.contains("demo/Hello.java") && text.contains("Hello Agent")) {
                     if (!data.path("successful").asBoolean()) {
                         return echo("工具未成功：" + data.path("content").asText(), sink);
@@ -132,6 +135,9 @@ public final class MockClient implements LlmClient {
         if ("演示硬拒绝".equals(text.strip()) && hasTool(tools, "execute_command")) {
             return toolCall("execute_command", java.util.Map.of("command", "shutdown /?"));
         }
+        if ("搜索 Java 17 的 LTS 支持".equals(text.strip()) && hasTool(tools, "web_search")) {
+            return toolCall("web_search", java.util.Map.of("query", "Java 17 LTS"));
+        }
         if ("列出当前目录".equals(text.strip()) && hasTool(tools, "list_dir")) {
             return new ChatResponse("", "", List.of(new ToolCall("mock_" + java.util.UUID.randomUUID(),
                     "list_dir", "{\"path\":\".\"}")), "tool_calls", null);
@@ -141,6 +147,19 @@ public final class MockClient implements LlmClient {
                     "echo", Json.write(java.util.Map.of("text", text.substring(5))))), "tool_calls", null);
         }
         return echo(text, sink);
+    }
+
+    private static String searchDemo(JsonNode search) {
+        var results = search.path("results");
+        var text = new StringBuilder("[").append(search.path("provider").asText()).append("] ")
+                .append(results.size()).append(" 条结果");
+        for (var result : results) {
+            text.append("\n").append(result.path("rank").asInt()).append(". ").append(result.path("title").asText())
+                    .append(" · ").append(result.path("url").asText());
+        }
+        if (!results.isEmpty()) text.append("\n首条摘要：").append(results.get(0).path("snippet").asText());
+        if (search.path("offline").asBoolean()) text.append("\n以上为离线演示资料。");
+        return text.toString();
     }
 
     private static boolean hasTool(List<ToolSpec> tools, String name) {

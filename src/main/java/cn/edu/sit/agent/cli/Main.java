@@ -83,7 +83,7 @@ public final class Main
         CodeRetriever codeRetriever = codeIndex == null ? null : new CodeRetriever(codeIndex);
         AuditLog audit = dataRoot == null ? null : new AuditLog(dataRoot);
         var hitl = new HitlToolRegistry(new ConsoleHitlHandler(input, output), audit);
-        ToolRegistry tools = ToolRegistry.forProject(projectRoot, codeRetriever).withHitl(hitl);
+        ToolRegistry tools = ToolRegistry.forProject(projectRoot, codeRetriever, config).withHitl(hitl);
         MemoryManager memory = openMemory(client, projectRoot, dataRoot, output);
         Agent agent = new Agent(client, tools, memory);
         output.printf("agent-backend v%s · Java %d · provider=%s · key=%s%n",
@@ -126,6 +126,7 @@ public final class Main
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
                     output.println("   mock 演示：列出当前目录，或 echo 文本");
                     output.println("   并行演示：并行读取 3 个文件并分别汇报（读取 a.java、b.java、c.java）");
+                    output.println("   联网演示：搜索 Java 17 的 LTS 支持（默认使用离线示例）");
                     output.println("   文件演示：把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行");
                 }
                 case "version" -> output.println("agent-backend v" + version());

@@ -1,5 +1,6 @@
 package cn.edu.sit.agent.tool;
 
+import cn.edu.sit.agent.config.AgentConfig;
 import cn.edu.sit.agent.hitl.HitlToolRegistry;
 import cn.edu.sit.agent.llm.ToolCall;
 import cn.edu.sit.agent.llm.ToolSpec;
@@ -103,6 +104,13 @@ public final class ToolRegistry
         return registry;
     }
 
+    public static ToolRegistry forProject(Path root, CodeRetriever retriever, AgentConfig config)
+    {
+        ToolRegistry registry = forProject(root, retriever);
+        WebTools.register(registry, config);
+        return registry;
+    }
+
     public synchronized void register(Tool tool)
     {
         if (restricted) throw new UnsupportedOperationException("受限工具策略不可修改");
@@ -122,6 +130,11 @@ public final class ToolRegistry
     {
         Entry entry = tools.get(name);
         return entry == null ? Optional.empty() : Optional.of(entry.tool());
+    }
+
+    boolean mayChangeState(String name)
+    {
+        return !PARALLEL_SAFE_TOOLS.contains(name) && find(name).map(Tool::mayChangeState).orElse(true);
     }
 
     public synchronized List<ToolSpec> definitions()

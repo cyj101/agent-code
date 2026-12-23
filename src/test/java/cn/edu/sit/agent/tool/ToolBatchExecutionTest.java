@@ -185,6 +185,17 @@ class ToolBatchExecutionTest {
     }
 
     @Test
+    void serialReadTimeoutDoesNotMarkProjectStateAsUncertain() throws Exception {
+        var tools = new ToolRegistry();
+        tools.register(tool("web_fetch", false, args -> { throw new ToolException(Error.TIMEOUT, "Fetch timed out"); }));
+        tools.register(tool("read_file", args -> "local evidence"));
+        var batch = tools.executeBatch(List.of(call("remote", "web_fetch"), call("local", "read_file")),
+                TEST_TIMEOUT, ToolBatchObserver.NO_OP);
+        assertEquals(List.of(Error.TIMEOUT, Error.NONE), batch.results().stream().map(ToolExecutionResult::error).toList());
+        assertFalse(batch.uncertainSideEffects());
+    }
+
+    @Test
     void approvalWaitIsExcludedAndScopedAllowAllSurvivesBatchThreadBinding() throws Exception {
         Files.writeString(project.resolve("note.txt"), "first\nsecond\n");
         var prompts = new AtomicInteger();
@@ -224,9 +235,14 @@ class ToolBatchExecutionTest {
     }
 
     private static Tool tool(String name, Body body) {
+        return tool(name, true, body);
+    }
+
+    private static Tool tool(String name, boolean mayChangeState, Body body) {
         return new Tool() {
             @Override public String name() { return name; }
             @Override public String description() { return "Batch test tool"; }
+            @Override public boolean mayChangeState() { return mayChangeState; }
             @Override public JsonNode parameters() {
                 return Json.parseUnchecked("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}}}");
             }

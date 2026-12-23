@@ -21,5 +21,13 @@ public interface Tool
         return null;
     }
 
+    /**
+     * Whether an interrupted invocation can leave unconfirmed state changes.
+     */
+    default boolean mayChangeState()
+    {
+        return true;
+    }
+
     String execute(Map<String, Object> arguments) throws Exception;
 }

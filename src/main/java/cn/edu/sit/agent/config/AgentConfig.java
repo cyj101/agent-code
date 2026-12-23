@@ -10,8 +10,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
@@ -22,14 +24,16 @@ public final class AgentConfig {
     private final Map<ModelProvider, ChatSettings> chat;
     private final Path agentHome;
     private final EmbeddingSettings embedding;
+    private final WebSettings web;
 
     private AgentConfig(ModelProvider provider, boolean explicitChatSelection, Map<ModelProvider, ChatSettings> chat,
-                        Path agentHome, EmbeddingSettings embedding) {
+                        Path agentHome, EmbeddingSettings embedding, WebSettings web) {
         this.provider = provider;
         this.explicitChatSelection = explicitChatSelection;
         this.chat = Map.copyOf(chat);
         this.agentHome = agentHome;
         this.embedding = embedding;
+        this.web = web;
     }
 
     public static AgentConfig load() {
@@ -84,7 +88,18 @@ public final class AgentConfig {
                 firstNonBlank(environment.get("EMBEDDING_MODEL"), dotEnv.get("EMBEDDING_MODEL")),
                 firstNonBlank(environment.get("EMBEDDING_BASE_URL"), dotEnv.get("EMBEDDING_BASE_URL")),
                 firstNonBlank(environment.get("EMBEDDING_API_KEY"), dotEnv.get("EMBEDDING_API_KEY")));
-        return new AgentConfig(defaultProvider, explicit, chat, agentHome, embedding);
+        var web = new WebSettings(
+                firstNonBlank(environment.get("SEARCH_PROVIDER"), dotEnv.get("SEARCH_PROVIDER"), "stub"),
+                firstNonBlank(environment.get("DEEPSEEK_SEARCH_API_KEY"), dotEnv.get("DEEPSEEK_SEARCH_API_KEY")),
+                firstNonBlank(environment.get("ZHIPU_SEARCH_API_KEY"), dotEnv.get("ZHIPU_SEARCH_API_KEY")),
+                hosts(firstNonBlank(environment.get("WEB_ALLOW_HOSTS"), dotEnv.get("WEB_ALLOW_HOSTS"))),
+                hosts(firstNonBlank(environment.get("WEB_DENY_HOSTS"), dotEnv.get("WEB_DENY_HOSTS"))));
+        return new AgentConfig(defaultProvider, explicit, chat, agentHome, embedding, web);
+    }
+
+    private static List<String> hosts(String list) {
+        if (list == null) return List.of();
+        return Arrays.stream(list.split(",")).map(String::strip).filter(host -> !host.isEmpty()).toList();
     }
 
     private static String providerSetting(Map<String, String> environment, Map<String, String> dotEnv,
@@ -229,6 +244,18 @@ public final class AgentConfig {
 
     public EmbeddingSettings embedding() {
         return embedding;
+    }
+
+    public WebSettings web() { return web; }
+
+    public record WebSettings(String searchProvider, String deepSeekSearchKey, String zhipuSearchKey,
+                              List<String> allowHosts, List<String> denyHosts) {
+        public WebSettings {
+            allowHosts = List.copyOf(allowHosts);
+            denyHosts = List.copyOf(denyHosts);
+        }
+
+        @Override public String toString() { return "WebSettings{searchProvider=" + searchProvider + "}"; }
     }
 
     public record EmbeddingSettings(String provider, String model, String baseUrl, String apiKey) {
