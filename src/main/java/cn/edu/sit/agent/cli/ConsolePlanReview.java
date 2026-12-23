@@ -51,6 +51,12 @@ final class ConsolePlanReview implements PlanExecuteAgent.ReviewHandler, PlanExe
     }
 
     @Override
+    public void onToolProgress(Task task, String text)
+    {
+        output.printf("[%s] %s%n", task.getId(), text);
+    }
+
+    @Override
     public boolean onTaskOutput(Task task, String text)
     {
         output.println("[" + task.getId() + "] " + task.getDescription());

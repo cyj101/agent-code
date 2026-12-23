@@ -69,4 +69,27 @@ class CancellationContextTest {
             Thread.interrupted();
         }
     }
+
+    @Test
+    void childScopeKeepsApprovalIdentityAndDoesNotCancelParentOnLocalTimeout() {
+        var task = new CancellationToken();
+        var child = new CancellationToken();
+        var paused = new AtomicInteger();
+        try (var outer = CancellationContext.bind(task);
+             var scope = CancellationContext.bindBatch(task, child, () -> {
+                 paused.incrementAndGet();
+                 return paused::decrementAndGet;
+             })) {
+            assertSame(task, CancellationContext.taskToken());
+            assertSame(child, CancellationContext.current());
+            try (var wait = CancellationContext.pauseExecutionBudget()) {
+                assertEquals(1, paused.get());
+            }
+            assertEquals(0, paused.get());
+            child.cancel();
+            assertTrue(CancellationContext.isCancelled());
+            assertFalse(task.isCancellationRequested());
+        }
+        assertNull(CancellationContext.taskToken());
+    }
 }

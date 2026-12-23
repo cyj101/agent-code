@@ -183,7 +183,8 @@ public final class AgentOrchestrator
                             evidence.subList(Math.max(0, evidence.size() - 4), evidence.size()));
                 }
                 SubAgent.Outcome worker = activation(AgentRole.WORKER, attemptActor + "/worker",
-                        task.getType(), commandAttempted).run(workerInput, goal, token);
+                        task.getType(), commandAttempted).run(workerInput, goal, token,
+                        text -> progress.emit(TOOL_PROGRESS, task.getId(), 0, "工作者 " + text));
                 CancellationContext.throwIfCancelled();
                 commandAttempted |= worker.commandAttempted();
                 evidence.addAll(worker.evidence());
@@ -211,7 +212,8 @@ public final class AgentOrchestrator
                         TeamStructuredReply.preview(lastResult, 7500)) + "\n实际工具证据\n"
                         + String.join("\n", evidence);
                 SubAgent.Outcome review = activation(AgentRole.REVIEWER, attemptActor + "/reviewer",
-                        task.getType(), false).run(reviewInput, goal, token);
+                        task.getType(), false).run(reviewInput, goal, token,
+                        text -> progress.emit(TOOL_PROGRESS, task.getId(), 0, "审查者 " + text));
                 CancellationContext.throwIfCancelled();
                 if (review.result().status() != AgentResult.Status.COMPLETED || review.permissionDenied())
                 {

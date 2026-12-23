@@ -68,6 +68,7 @@ final class TeamCommands
             case REVIEW_STARTED, REVIEW_APPROVED, REWORK -> "🧑‍⚖️ 审查者";
             case TASK_FAILED -> "⚠️ 未通过";
             case TASK_SKIPPED -> "⏭️ 跳过";
+            case TOOL_PROGRESS -> "🔧 工具";
         };
         String detail = event.kind() == TeamExecutionObserver.Kind.REWORK
                 ? "要求返工。 " + preview(event.detail(), 600) : event.detail();

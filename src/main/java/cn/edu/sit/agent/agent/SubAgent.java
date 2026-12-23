@@ -72,8 +72,15 @@ final class SubAgent
 
     Outcome run(String input, String goal, CancellationToken token)
     {
+        return run(input, goal, token, text ->
+        {
+        });
+    }
+
+    Outcome run(String input, String goal, CancellationToken token, java.util.function.Consumer<String> progress)
+    {
         if (role == AgentRole.PLANNER) throw new IllegalStateException("规划者只执行一次计划请求");
-        var capture = new Evidence();
+        var capture = new Evidence(progress);
         var agent = new Agent(client, tools, limits, memory, role.prompt());
         AgentResult result = agent.runInternal(input, goal, token, capture);
         return new Outcome(result, capture.results, capture.commandAttempted, capture.permissionDenied);
@@ -90,13 +97,32 @@ final class SubAgent
     private static final class Evidence implements AgentListener
     {
         private final List<String> results = new ArrayList<>();
+        private final java.util.function.Consumer<String> progress;
         private boolean commandAttempted;
         private boolean permissionDenied;
+
+        Evidence(java.util.function.Consumer<String> progress)
+        {
+            this.progress = progress;
+        }
+
+        @Override
+        public void onToolBatch(List<cn.edu.sit.agent.llm.ToolCall> calls, boolean parallel)
+        {
+            progress.accept(AgentListener.describeBatch(calls, parallel));
+        }
 
         @Override
         public void onToolCall(cn.edu.sit.agent.llm.ToolCall call)
         {
             commandAttempted |= "execute_command".equals(call.name());
+            progress.accept("工具开始 " + call.name() + " [" + call.id() + "]");
+        }
+
+        @Override
+        public void onToolFinished(ToolExecutionResult result)
+        {
+            progress.accept("工具结束 " + result.name() + " [" + result.id() + "] " + result.error());
         }
 
         @Override

@@ -3,8 +3,10 @@ package cn.edu.sit.agent.agent;
 import cn.edu.sit.agent.llm.*;
 import cn.edu.sit.agent.plan.*;
 import cn.edu.sit.agent.runtime.*;
+import cn.edu.sit.agent.tool.Tool;
 import cn.edu.sit.agent.tool.ToolRegistry;
 import cn.edu.sit.agent.util.Json;
+import com.fasterxml.jackson.databind.JsonNode;
 import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.util.*;
@@ -245,6 +247,97 @@ class PlanExecuteAgentTest {
         assertEquals(AgentResult.Status.PARTIAL, result.status());
         assertEquals(Task.TaskStatus.FAILED, result.plans().get(0).getTask("a").getStatus());
         assertTrue(result.content().contains("UNKNOWN_TOOL"));
+    }
+
+    @Test void cancellingAnActivePlanToolPropagatesWithoutReplanning() throws Exception {
+        String json = plan(node("a", "execute"), node("b", "dependent", "a"));
+        var token = new CancellationToken();
+        var started = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var planningCalls = new AtomicInteger();
+        var registry = new ToolRegistry();
+        registry.register(interruptibleCommand(started, stopped));
+        var controller = Executors.newSingleThreadExecutor();
+        var cancel = controller.submit(() -> {
+            assertTrue(started.await(4, TimeUnit.SECONDS));
+            token.cancel();
+            return null;
+        });
+        try {
+            var model = client((messages, planning) -> {
+                if (planning) { planningCalls.incrementAndGet(); return answer(json); }
+                assertTrue(task(messages, "a"));
+                return commandCall();
+            });
+            var result = new PlanExecuteAgent(model, registry, p -> PlanExecuteAgent.Decision.execute())
+                    .run("goal", token, PlanExecuteAgent.Listener.NO_OP);
+            cancel.get(4, TimeUnit.SECONDS);
+            assertTrue(stopped.await(4, TimeUnit.SECONDS));
+            assertEquals(AgentResult.Status.CANCELLED, result.status());
+            assertEquals(0, result.replansUsed());
+            assertEquals(1, planningCalls.get());
+            assertEquals(Task.TaskStatus.SKIPPED, result.plans().get(0).getTask("b").getStatus());
+        } finally {
+            token.cancel();
+            controller.shutdownNow();
+        }
+    }
+
+    @Test void uncertainCommandTimeoutPreservesEvidenceWithoutReplanning() throws Exception {
+        String json = plan(node("a", "execute"), node("b", "dependent", "a"));
+        var token = new CancellationToken();
+        var started = new CountDownLatch(1);
+        var stopped = new CountDownLatch(1);
+        var planningCalls = new AtomicInteger();
+        var registry = new ToolRegistry();
+        registry.register(interruptibleCommand(started, stopped));
+        var model = client((messages, planning) -> {
+            if (planning) { planningCalls.incrementAndGet(); return answer(json); }
+            assertTrue(task(messages, "a"));
+            if (messages.size() == 2) return commandCall();
+            assertTrue(messages.stream().anyMatch(message -> "tool".equals(message.role()) && message.content().contains("TIMEOUT")));
+            return answer("command status unconfirmed");
+        });
+        String property = "agent.tool.batch.timeout.seconds";
+        String previous = System.setProperty(property, "1");
+        try {
+            var result = new PlanExecuteAgent(model, registry, p -> PlanExecuteAgent.Decision.execute())
+                    .run("goal", token, PlanExecuteAgent.Listener.NO_OP);
+            assertEquals(0, started.getCount());
+            assertTrue(stopped.await(4, TimeUnit.SECONDS));
+            assertFalse(token.isCancellationRequested());
+            assertEquals(AgentResult.Status.PARTIAL, result.status());
+            assertEquals(0, result.replansUsed());
+            assertEquals(1, planningCalls.get());
+            assertTrue(result.content().contains("command status unconfirmed"));
+            assertEquals(Task.TaskStatus.SKIPPED, result.plans().get(0).getTask("b").getStatus());
+        } finally {
+            if (previous == null) System.clearProperty(property);
+            else System.setProperty(property, previous);
+        }
+    }
+
+    private static ChatResponse commandCall() {
+        return new ChatResponse("", "", List.of(new ToolCall("command", "execute_command", "{}")), "tool_calls", null);
+    }
+
+    private static Tool interruptibleCommand(CountDownLatch started, CountDownLatch stopped) {
+        return new Tool() {
+            @Override public String name() { return "execute_command"; }
+            @Override public String description() { return "Test cancellation propagation"; }
+            @Override public JsonNode parameters() { return Json.parseUnchecked("{\"type\":\"object\"}"); }
+            @Override public String execute(Map<String, Object> args) throws Exception {
+                var release = new CountDownLatch(1);
+                try (var registration = CancellationContext.onCancel(release::countDown)) {
+                    started.countDown();
+                    assertTrue(release.await(5, TimeUnit.SECONDS));
+                    CancellationContext.throwIfCancelled();
+                    return "unexpected command completion";
+                } finally {
+                    stopped.countDown();
+                }
+            }
+        };
     }
     @Test void incompleteReactResultDoesNotUnlockDependent() throws Exception {
         String json = plan(node("a", "a"), node("b", "b", "a"));

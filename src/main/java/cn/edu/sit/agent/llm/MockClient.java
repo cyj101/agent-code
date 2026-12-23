@@ -81,6 +81,9 @@ public final class MockClient implements LlmClient {
                 }
             }
         }
+        if ("并行读取 3 个文件并分别汇报".equals(text.strip()) && hasTool(tools, "read_file")) {
+            return parallelReadDemo(messages.subList(userIndex + 1, messages.size()), sink);
+        }
         Message last = messages.get(messages.size() - 1);
         if ("tool".equals(last.role()) && messages.size() - 1 > userIndex) {
             String wrapped = last.content();
@@ -142,6 +145,32 @@ public final class MockClient implements LlmClient {
 
     private static boolean hasTool(List<ToolSpec> tools, String name) {
         return tools != null && tools.stream().anyMatch(tool -> name.equals(tool.name()));
+    }
+
+    private ChatResponse parallelReadDemo(List<Message> responses, StreamSink sink) throws IOException {
+        List<String> paths = List.of("a.java", "b.java", "c.java");
+        List<Message> results = responses.stream().filter(message -> "tool".equals(message.role())).toList();
+        if (results.isEmpty()) {
+            var calls = new java.util.ArrayList<ToolCall>();
+            for (String path : paths) {
+                calls.add(new ToolCall("mock_" + java.util.UUID.randomUUID(), "read_file",
+                        Json.write(java.util.Map.of("path", path))));
+            }
+            return new ChatResponse("", "", calls, "tool_calls", null);
+        }
+        StringBuilder report = new StringBuilder("三个文件分别是");
+        for (int i = 0; i < paths.size(); i++) {
+            report.append('\n').append(paths.get(i)).append(" · ");
+            if (i >= results.size()) {
+                report.append("结果缺失");
+                continue;
+            }
+            String wrapped = results.get(i).content();
+            JsonNode result = Json.parse(wrapped.substring(wrapped.indexOf('\n') + 1, wrapped.lastIndexOf("\n</tool_result>")));
+            if (!result.path("successful").asBoolean()) report.append("读取未成功 · ");
+            report.append(result.path("content").asText().strip());
+        }
+        return echo(report.toString(), sink);
     }
 
     private ChatResponse plan(String request) throws IOException {

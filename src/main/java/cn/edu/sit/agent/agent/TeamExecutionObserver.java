@@ -15,7 +15,7 @@ public interface TeamExecutionObserver
     enum Kind
     {
         PLAN_READY, WORKER_STARTED, WORKER_REPORTED, REVIEW_STARTED, REVIEW_APPROVED,
-        REWORK, TASK_FAILED, TASK_SKIPPED
+        REWORK, TASK_FAILED, TASK_SKIPPED, TOOL_PROGRESS
     }
 
     record Event(Kind kind, String taskId, int attempt, String detail)

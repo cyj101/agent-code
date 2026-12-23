@@ -79,7 +79,7 @@ public final class HitlToolRegistry
         {
             prepared = prepare(call, preparation);
             preview = argumentsPreview(call.name(), prepared.arguments());
-            var token = CancellationContext.current();
+            var token = CancellationContext.taskToken();
             TaskScope state = token == null ? null : active.get(token);
             if (state == null) state = new TaskScope(policy);
             String command = (String) prepared.arguments().get("command");
@@ -104,7 +104,11 @@ public final class HitlToolRegistry
                 var displayed = new ToolCall(call.id(), call.name(), Json.write(prepared.arguments()));
                 var request = new ApprovalRequest(displayed, risk, prepared.target(),
                         auto ? "自动策略连续 3 次未放行" : "");
-                var response = handler.request(request);
+                ApprovalResult response;
+                try (var pause = CancellationContext.pauseExecutionBudget())
+                {
+                    response = handler.request(request);
+                }
                 CancellationContext.throwIfCancelled();
                 decisionText = response.decision().name().toLowerCase(java.util.Locale.ROOT);
                 switch (response.decision())

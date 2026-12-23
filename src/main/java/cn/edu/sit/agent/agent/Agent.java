@@ -9,6 +9,7 @@ import cn.edu.sit.agent.llm.ToolCall;
 import cn.edu.sit.agent.runtime.CancellationContext;
 import cn.edu.sit.agent.runtime.CancellationToken;
 import cn.edu.sit.agent.tool.ToolExecutionResult;
+import cn.edu.sit.agent.tool.ToolBatchObserver;
 import cn.edu.sit.agent.tool.ToolRegistry;
 import cn.edu.sit.agent.memory.*;
 
@@ -84,7 +85,6 @@ public final class Agent
         RunawayGuard guard = new RunawayGuard();
         List<Message> temporary = new ArrayList<>();
         List<ToolCall> pending = new ArrayList<>();
-        String activeCall = null;
         try (CancellationContext.Scope ignored = CancellationContext.bind(token))
         {
             memory.drainUsage(); // Manual compaction occurred outside this run's budget.
@@ -120,7 +120,7 @@ public final class Agent
                 pending.addAll(response.toolCalls());
                 if (incomplete(response.finishReason()))
                 {
-                    settlePending(pending, null, "模型响应未完整完成，未执行工具");
+                    settlePending(pending, "模型响应未完整完成，未执行工具");
                     String reasonText = switch (response.finishReason())
                     {
                         case "length" -> "回答因长度限制被截断";
@@ -133,21 +133,16 @@ public final class Agent
                 {
                     return result(AgentResult.Status.COMPLETED, response.content(), "模型已返回最终答复", budget);
                 }
-                List<ToolExecutionResult> results = new ArrayList<>();
-                while (!pending.isEmpty())
-                {
-                    CancellationContext.throwIfCancelled();
-                    ToolCall call = pending.get(0);
-                    listener.onToolCall(call);
-                    activeCall = call.id();
-                    ToolExecutionResult execution = tools.execute(call);
-                    memory.add(Message.tool(call.id(), execution.messageContent()), ConversationHistory.Origin.TOOL);
-                    pending.remove(0);
-                    activeCall = null;
-                    results.add(execution);
-                    listener.onToolResult(execution);
-                }
+                var batch = tools.executeBatch(pending, batchObserver(listener));
+                List<ToolExecutionResult> results = batch.results();
+                for (var execution : results)
+                    memory.add(Message.tool(execution.id(), execution.messageContent()), ConversationHistory.Origin.TOOL);
+                pending.clear();
+                if (batch.uncertainSideEffects()) listener.onUncertainToolEffects();
+                if (batch.cancelled()) token.cancel();
                 CancellationContext.throwIfCancelled();
+                if (batch.uncertainSideEffects())
+                    return finalizePartial("有副作用的工具已中止，结果未确认，请先核对实际状态", budget, listener, temporary);
                 RunawayGuard.Decision decision = guard.observe(results);
                 if (decision.reminder() != null)
                 {
@@ -172,7 +167,7 @@ public final class Agent
             return result(AgentResult.Status.FAILED, "执行失败，已保留已有工具结果。", "执行组件异常", budget);
         } finally
         {
-            settlePending(pending, activeCall, "任务已停止，该工具未执行");
+            settlePending(pending, "任务已停止，该工具未执行");
             memory.endRun();
         }
     }
@@ -222,17 +217,44 @@ public final class Agent
         memory.add(message, ConversationHistory.Origin.INTERNAL);
     }
 
-    private void settlePending(List<ToolCall> pending, String activeCall, String message)
+    private void settlePending(List<ToolCall> pending, String message)
     {
         for (ToolCall call : pending)
         {
-            boolean interrupted = call.id().equals(activeCall);
-            ToolExecutionResult execution = ToolExecutionResult.of(call,
-                    interrupted ? "工具执行已中断，结果未确认" : message,
-                    interrupted ? ToolExecutionResult.Error.CANCELLED : ToolExecutionResult.Error.NOT_EXECUTED);
+            ToolExecutionResult execution = ToolExecutionResult.of(call, message, ToolExecutionResult.Error.NOT_EXECUTED);
             memory.add(Message.tool(call.id(), execution.messageContent()), ConversationHistory.Origin.TOOL);
         }
         pending.clear();
+    }
+
+    private static ToolBatchObserver batchObserver(AgentListener listener)
+    {
+        return new ToolBatchObserver()
+        {
+            @Override
+            public void onGroup(List<ToolCall> calls, boolean parallel)
+            {
+                listener.onToolBatch(calls, parallel);
+            }
+
+            @Override
+            public void onStart(ToolCall call)
+            {
+                listener.onToolCall(call);
+            }
+
+            @Override
+            public void onFinish(ToolExecutionResult result)
+            {
+                listener.onToolFinished(result);
+            }
+
+            @Override
+            public void onResult(ToolExecutionResult result)
+            {
+                listener.onToolResult(result);
+            }
+        };
     }
 
     private static StreamSink sink(AgentListener listener)

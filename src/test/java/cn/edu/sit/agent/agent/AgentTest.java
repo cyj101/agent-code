@@ -164,9 +164,9 @@ class AgentTest {
     }
 
     @Test
-    void cancellationBetweenToolsRetainsFirstResultAndSettlesRemainingIds() {
+    void cancellationBeforeSerialGroupRetainsFirstResultAndSettlesRemainingIds() {
         ChatResponse batch = new ChatResponse("", "", List.of(new ToolCall("a", "echo", "{\"text\":\"one\"}"),
-                new ToolCall("b", "echo", "{\"text\":\"two\"}")), "tool_calls", null);
+                new ToolCall("b", "serial_tool", "{}")), "tool_calls", null);
         FakeClient llm = new FakeClient(List.of(batch));
         Agent agent = new Agent(llm, registry());
         CancellationToken token = new CancellationToken();

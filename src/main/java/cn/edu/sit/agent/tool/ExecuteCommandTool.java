@@ -84,16 +84,17 @@ public final class ExecuteCommandTool implements Tool
         builder.environment().keySet().removeIf(ExecuteCommandTool::sensitive);
         CancellationContext.throwIfCancelled();
         Process process = builder.start();
-        process.getOutputStream().close();
         var readerExecutor = Executors.newSingleThreadExecutor(task ->
         {
             Thread thread = new Thread(task, "agent-command-output");
             thread.setDaemon(true);
             return thread;
         });
-        var captured = readerExecutor.submit(() -> capture(process));
         try (var ignored = CancellationContext.onCancel(() -> terminate(process)))
         {
+            CancellationContext.throwIfCancelled();
+            process.getOutputStream().close();
+            var captured = readerExecutor.submit(() -> capture(process));
             long deadline = System.nanoTime() + timeout.toNanos();
             boolean timedOut = false;
             while (!process.waitFor(50, TimeUnit.MILLISECONDS))
@@ -115,6 +116,7 @@ public final class ExecuteCommandTool implements Tool
             {
                 output = "(输出读取未完成，完整输出未保存)";
             }
+            CancellationContext.throwIfCancelled();
             if (timedOut)
             {
                 throw new ToolException(ToolExecutionResult.Error.TIMEOUT, "命令执行超时，已请求终止进程树\n" + output);
@@ -139,7 +141,6 @@ public final class ExecuteCommandTool implements Tool
             } catch (IOException ignored)
             {
             }
-            captured.cancel(true);
             readerExecutor.shutdownNow();
         }
     }

@@ -130,6 +130,7 @@ public final class Main
                     output.println("   计划演示：/plan 读取 pom.xml、列出 src 结构，最后汇总");
                     output.println("   输入普通文本发送给当前模型；mock 模式离线逐字回显");
                     output.println("   mock 演示：列出当前目录，或 echo 文本");
+                    output.println("   并行演示：并行读取 3 个文件并分别汇报（读取 a.java、b.java、c.java）");
                     output.println("   文件演示：把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行");
                 }
                 case "version" -> output.println("agent-backend v" + version());

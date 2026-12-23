@@ -11,6 +11,7 @@ import cn.edu.sit.agent.runtime.CancellationContext;
 import java.io.InterruptedIOException;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -22,7 +23,7 @@ import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
- * Shared execution boundary. Batch scheduling remains a phase-09 responsibility.
+ * Shared execution boundary for single calls and model tool batches.
  */
 public final class ToolRegistry
 {
@@ -33,6 +34,7 @@ public final class ToolRegistry
     private final ToolResultOffloader offloader;
     private final boolean restricted;
     private final HitlToolRegistry hitl;
+    private final ToolBatchExecutor batches;
 
     public ToolRegistry()
     {
@@ -41,16 +43,17 @@ public final class ToolRegistry
 
     public ToolRegistry(ToolResultOffloader offloader)
     {
-        this(offloader, new ReentrantReadWriteLock(true), false, null);
+        this(offloader, new ReentrantReadWriteLock(true), false, null, new ToolBatchExecutor());
     }
 
     private ToolRegistry(ToolResultOffloader offloader, ReentrantReadWriteLock executionLock, boolean restricted,
-                         HitlToolRegistry hitl)
+                         HitlToolRegistry hitl, ToolBatchExecutor batches)
     {
         this.offloader = offloader;
         this.executionLock = executionLock;
         this.restricted = restricted;
         this.hitl = hitl;
+        this.batches = batches;
     }
 
     /**
@@ -59,7 +62,7 @@ public final class ToolRegistry
     public synchronized ToolRegistry restrictedTo(Set<String> allowed)
     {
         Set<String> names = Set.copyOf(allowed);
-        ToolRegistry view = new ToolRegistry(offloader, executionLock, true, hitl);
+        ToolRegistry view = new ToolRegistry(offloader, executionLock, true, hitl, batches);
         tools.forEach((name, entry) ->
         {
             if (names.contains(name)) view.tools.put(name, entry);
@@ -69,7 +72,7 @@ public final class ToolRegistry
 
     public synchronized ToolRegistry withHitl(HitlToolRegistry interceptor)
     {
-        ToolRegistry view = new ToolRegistry(offloader, executionLock, restricted, Objects.requireNonNull(interceptor));
+        ToolRegistry view = new ToolRegistry(offloader, executionLock, restricted, Objects.requireNonNull(interceptor), batches);
         view.tools.putAll(tools);
         return view;
     }
@@ -126,7 +129,32 @@ public final class ToolRegistry
         return tools.values().stream().map(Entry::spec).toList();
     }
 
+    public BatchResult executeBatch(List<ToolCall> calls, ToolBatchObserver observer)
+    {
+        return executeBatch(calls, ToolBatchExecutor.configuredTimeout(), observer);
+    }
+
+    public BatchResult executeBatch(List<ToolCall> calls, Duration timeout, ToolBatchObserver observer)
+    {
+        return batches.execute(this, calls, timeout, observer);
+    }
+
+    public record BatchResult(List<ToolExecutionResult> results, boolean cancelled, boolean uncertainSideEffects)
+    {
+        public BatchResult
+        {
+            results = List.copyOf(results);
+        }
+    }
+
     public ToolExecutionResult execute(ToolCall call) throws InterruptedIOException
+    {
+        return execute(call, () ->
+        {
+        });
+    }
+
+    ToolExecutionResult execute(ToolCall call, BeforeInvocation beforeInvocation) throws InterruptedIOException
     {
         CancellationContext.throwIfCancelled();
         Entry entry;
@@ -137,7 +165,7 @@ public final class ToolRegistry
         if (hitl != null && hitl.applies(call.name()))
         {
             return hitl.execute(call, candidate -> prepare(entry, candidate),
-                    (candidate, prepared) -> executePrepared(entry, candidate, prepared.arguments(), prepared));
+                    (candidate, prepared) -> executePrepared(entry, candidate, prepared.arguments(), prepared, beforeInvocation));
         }
         if (entry == null)
         {
@@ -153,7 +181,7 @@ public final class ToolRegistry
         {
             return finish(ToolExecutionResult.of(call, e.getMessage(), e.error()));
         }
-        return executePrepared(entry, call, arguments, null);
+        return executePrepared(entry, call, arguments, null, beforeInvocation);
     }
 
     private HitlToolRegistry.Prepared prepare(Entry entry, ToolCall call) throws ToolException
@@ -180,7 +208,8 @@ public final class ToolRegistry
     }
 
     private ToolExecutionResult executePrepared(Entry entry, ToolCall call, Map<String, Object> arguments,
-                                                HitlToolRegistry.Prepared approved) throws InterruptedIOException
+                                                HitlToolRegistry.Prepared approved, BeforeInvocation beforeInvocation)
+            throws InterruptedIOException
     {
         Lock lock = PARALLEL_SAFE_TOOLS.contains(call.name()) ? executionLock.readLock() : executionLock.writeLock();
         boolean acquired = false;
@@ -195,6 +224,8 @@ public final class ToolRegistry
             {
                 if (approved != null && !Objects.equals(approved.target(), entry.tool().approvalTarget(arguments)))
                     throw new PolicyException("审批后操作目标发生变化，未执行");
+                CancellationContext.throwIfCancelled();
+                beforeInvocation.check();
                 String result = entry.tool().execute(arguments);
                 return finish(ToolExecutionResult.of(call, result == null ? "" : result, ToolExecutionResult.Error.NONE));
             } catch (ToolException e)
@@ -239,6 +270,12 @@ public final class ToolRegistry
     private ToolExecutionResult finish(ToolExecutionResult result)
     {
         return offloader == null ? result : offloader.apply(result);
+    }
+
+    @FunctionalInterface
+    interface BeforeInvocation
+    {
+        void check() throws InterruptedIOException;
     }
 
     private record Entry(Tool tool, ToolSpec spec)
