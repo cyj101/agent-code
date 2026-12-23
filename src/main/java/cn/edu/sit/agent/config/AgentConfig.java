@@ -1,5 +1,7 @@
 package cn.edu.sit.agent.config;
 
+import cn.edu.sit.agent.llm.ModelProvider;
+
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.net.URI;
@@ -8,25 +10,24 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
+import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
 /** Immutable startup configuration: environment, working-directory .env, defaults. */
 public final class AgentConfig {
-    private static final String DEFAULT_BASE_URL = "https://api.deepseek.com";
-    private static final String DEFAULT_MODEL = "deepseek-flash";
-
-    private final String apiKey;
-    private final String baseUrl;
-    private final String model;
+    private final ModelProvider provider;
+    private final boolean explicitChatSelection;
+    private final Map<ModelProvider, ChatSettings> chat;
     private final Path agentHome;
     private final EmbeddingSettings embedding;
 
-    private AgentConfig(String apiKey, String baseUrl, String model, Path agentHome, EmbeddingSettings embedding) {
-        this.apiKey = apiKey;
-        this.baseUrl = baseUrl;
-        this.model = model;
+    private AgentConfig(ModelProvider provider, boolean explicitChatSelection, Map<ModelProvider, ChatSettings> chat,
+                        Path agentHome, EmbeddingSettings embedding) {
+        this.provider = provider;
+        this.explicitChatSelection = explicitChatSelection;
+        this.chat = Map.copyOf(chat);
         this.agentHome = agentHome;
         this.embedding = embedding;
     }
@@ -42,15 +43,32 @@ public final class AgentConfig {
         Path root = workingDirectory.toAbsolutePath().normalize();
         Map<String, String> dotEnv = readDotEnv(root.resolve(".env"));
 
-        // Source priority applies before alias priority: an environment alias beats .env.
-        String apiKey = firstNonBlank(environment.get("DEEPSEEK_API_KEY"),
-                environment.get("LLM_API_KEY"), dotEnv.get("DEEPSEEK_API_KEY"),
-                dotEnv.get("LLM_API_KEY"));
-        String baseUrl = firstNonBlank(environment.get("LLM_BASE_URL"),
-                dotEnv.get("LLM_BASE_URL"), DEFAULT_BASE_URL);
-        String model = firstNonBlank(environment.get("LLM_MODEL"),
-                dotEnv.get("LLM_MODEL"), DEFAULT_MODEL);
-        validateBaseUrl(baseUrl);
+        String envProvider = firstNonBlank(environment.get("LLM_PROVIDER"));
+        String fileProvider = firstNonBlank(dotEnv.get("LLM_PROVIDER"));
+        ModelProvider fileAliasProvider = fileProvider == null ? ModelProvider.DEEPSEEK : ModelProvider.parse(fileProvider);
+        ModelProvider defaultProvider = envProvider == null ? fileAliasProvider : ModelProvider.parse(envProvider);
+        boolean explicit = envProvider != null || fileProvider != null;
+        var chat = new EnumMap<ModelProvider, ChatSettings>(ModelProvider.class);
+        for (ModelProvider candidate : ModelProvider.values()) {
+            if (candidate == ModelProvider.MOCK) {
+                chat.put(candidate, new ChatSettings(null, null, candidate.defaultModel()));
+                continue;
+            }
+            boolean envAlias = defaultProvider == candidate;
+            boolean fileAlias = fileAliasProvider == candidate;
+            String prefix = candidate.name();
+            // The process can select another provider without moving the file's credentials to it.
+            String key = firstNonBlank(providerKey(environment, candidate), envAlias ? environment.get("LLM_API_KEY") : null,
+                    providerKey(dotEnv, candidate), fileAlias ? dotEnv.get("LLM_API_KEY") : null);
+            String url = providerSetting(environment, dotEnv, prefix + "_BASE_URL", "LLM_BASE_URL", envAlias, fileAlias);
+            String model = providerSetting(environment, dotEnv, prefix + "_MODEL", "LLM_MODEL", envAlias, fileAlias);
+            if (candidate == defaultProvider) {
+                explicit |= model != null;
+                if (url != null) validateBaseUrl(url, prefix + "_BASE_URL / LLM_BASE_URL");
+            }
+            chat.put(candidate, new ChatSettings(key, firstNonBlank(url, candidate.baseUrl()),
+                    firstNonBlank(model, candidate.defaultModel())));
+        }
 
         String home = firstNonBlank(environment.get("AGENT_HOME"), dotEnv.get("AGENT_HOME"));
         Path agentHome;
@@ -66,7 +84,18 @@ public final class AgentConfig {
                 firstNonBlank(environment.get("EMBEDDING_MODEL"), dotEnv.get("EMBEDDING_MODEL")),
                 firstNonBlank(environment.get("EMBEDDING_BASE_URL"), dotEnv.get("EMBEDDING_BASE_URL")),
                 firstNonBlank(environment.get("EMBEDDING_API_KEY"), dotEnv.get("EMBEDDING_API_KEY")));
-        return new AgentConfig(apiKey, baseUrl, model, agentHome, embedding);
+        return new AgentConfig(defaultProvider, explicit, chat, agentHome, embedding);
+    }
+
+    private static String providerSetting(Map<String, String> environment, Map<String, String> dotEnv,
+                                          String providerName, String alias, boolean envAlias, boolean fileAlias) {
+        return firstNonBlank(environment.get(providerName), envAlias ? environment.get(alias) : null,
+                dotEnv.get(providerName), fileAlias ? dotEnv.get(alias) : null);
+    }
+
+    private static String providerKey(Map<String, String> source, ModelProvider provider) {
+        return firstNonBlank(source.get(provider.name() + "_API_KEY"),
+                provider == ModelProvider.KIMI ? source.get("MOONSHOT_API_KEY") : null);
     }
 
     private static Map<String, String> readDotEnv(Path file) {
@@ -133,7 +162,7 @@ public final class AgentConfig {
         return new ConfigException(".env 第 " + lineNumber + " 行格式错误，请使用 KEY=VALUE 或成对引号");
     }
 
-    private static void validateBaseUrl(String value) {
+    private static void validateBaseUrl(String value, String name) {
         try {
             URI uri = new URI(value);
             if (("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
@@ -145,7 +174,7 @@ public final class AgentConfig {
         } catch (URISyntaxException ignored) {
             // The exception includes the input; only expose the safe message below.
         }
-        throw new ConfigException("LLM_BASE_URL 必须是 HTTP/HTTPS 地址，且不含凭据、查询参数或片段");
+        throw new ConfigException(name + " 必须是 HTTP/HTTPS 地址，且不含凭据、查询参数或片段");
     }
 
     private static String firstNonBlank(String... values) {
@@ -158,23 +187,40 @@ public final class AgentConfig {
     }
 
     public String getProvider() {
-        return "deepseek";
+        return provider.id();
     }
 
     public String getApiKey() {
-        return apiKey;
+        return chat(provider).apiKey();
     }
 
     public boolean hasApiKey() {
-        return apiKey != null;
+        return getApiKey() != null;
     }
 
     public String getBaseUrl() {
-        return baseUrl;
+        return chat(provider).baseUrl();
     }
 
     public String getModel() {
-        return model;
+        return chat(provider).model();
+    }
+
+    public boolean hasExplicitChatSelection() { return explicitChatSelection; }
+
+    public ChatSettings chat(ModelProvider provider) { return chat.get(provider); }
+
+    public void validateChatBaseUrl(ModelProvider provider) {
+        validateBaseUrl(chat(provider).baseUrl(), provider.name() + "_BASE_URL / LLM_BASE_URL");
+    }
+
+    public record ChatSettings(String apiKey, String baseUrl, String model) {
+        public boolean validApiKey() {
+            return apiKey != null && !apiKey.isBlank() && apiKey.chars().allMatch(c -> c >= 0x20 && c < 0x7f);
+        }
+
+        @Override
+        public String toString() { return "ChatSettings{key=" + (apiKey == null ? "未配置" : "****") + "}"; }
     }
 
     public Path getAgentHome() {

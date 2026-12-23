@@ -19,4 +19,13 @@ public interface LlmClient {
     String getProviderName();
 
     String getModelName();
+
+    /** Conservative request-window baseline for models with no declared window. */
+    default int maxContextWindow() { return 128_000; }
+
+    default boolean supportsPromptCaching() { return !ModelProfile.NO_CACHE.equals(promptCacheMode()); }
+
+    default String promptCacheMode() { return ModelProfile.NO_CACHE; }
+
+    default boolean supportsImageInput() { return false; }
 }

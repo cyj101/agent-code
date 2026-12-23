@@ -7,7 +7,6 @@ import cn.edu.sit.agent.agent.PlanExecuteAgent;
 import cn.edu.sit.agent.hitl.ApprovalPolicy;
 import cn.edu.sit.agent.hitl.HitlToolRegistry;
 import cn.edu.sit.agent.llm.LlmClient;
-import cn.edu.sit.agent.llm.LlmClientFactory;
 import cn.edu.sit.agent.policy.PathGuard;
 import cn.edu.sit.agent.policy.AuditLog;
 import cn.edu.sit.agent.rag.CodeIndex;
@@ -50,7 +49,8 @@ public final class Main
         {
             PrintWriter output = new PrintWriter(new OutputStreamWriter(System.out, StandardCharsets.UTF_8), true);
             AgentConfig config = AgentConfig.load();
-            run(config, input, output, provider -> LlmClientFactory.create(provider, config), Path.of("."), StoragePaths.defaultRoot());
+            Path dataRoot = Path.of(System.getProperty("agent.home", config.getAgentHome().toString()));
+            run(config, input, output, null, Path.of("."), dataRoot);
         } catch (ConfigException e)
         {
             LOG.error("启动失败：{}", e.getMessage());
@@ -60,7 +60,7 @@ public final class Main
 
     static void run(AgentConfig config, Scanner input, PrintWriter output)
     {
-        run(config, input, output, provider -> LlmClientFactory.create(provider, config));
+        run(config, input, output, null);
     }
 
     static void run(AgentConfig config, Scanner input, PrintWriter output, Function<String, LlmClient> clients)
@@ -77,24 +77,18 @@ public final class Main
     static void run(AgentConfig config, Scanner input, PrintWriter output,
                     Function<String, LlmClient> clients, Path projectRoot, Path dataRoot)
     {
-        LlmClient client = clients.apply(config.hasApiKey() ? config.getProvider() : "mock");
+        var models = new ModelCommands(config, output, dataRoot, clients);
+        LlmClient client = models.startupClient();
         CodeIndex codeIndex = createIndex(config, projectRoot, dataRoot, output);
         CodeRetriever codeRetriever = codeIndex == null ? null : new CodeRetriever(codeIndex);
         AuditLog audit = dataRoot == null ? null : new AuditLog(dataRoot);
         var hitl = new HitlToolRegistry(new ConsoleHitlHandler(input, output), audit);
         ToolRegistry tools = ToolRegistry.forProject(projectRoot, codeRetriever).withHitl(hitl);
-        MemoryManager memory;
-        try
-        {
-            memory = dataRoot == null ? new MemoryManager(client) : MemoryManager.persistent(client, dataRoot, projectRoot);
-        } catch (IOException | RuntimeException e)
-        {
-            output.println("持久化初始化失败，仅使用临时会话；/save 与 /resume 不可用。");
-            memory = new MemoryManager(client);
-        }
+        MemoryManager memory = openMemory(client, projectRoot, dataRoot, output);
         Agent agent = new Agent(client, tools, memory);
         output.printf("agent-backend v%s · Java %d · provider=%s · key=%s%n",
-                version(), Runtime.version().feature(), client.getProviderName(), config.maskedApiKey());
+                version(), Runtime.version().feature(), client.getProviderName(),
+                "mock".equals(client.getProviderName()) ? "未配置" : "****");
         LOG.debug("REPL 已就绪：{}", config);
         while (true)
         {
@@ -120,7 +114,8 @@ public final class Main
                     output.println("   help      显示帮助");
                     output.println("   version   显示版本");
                     output.println("   exit      退出");
-                    output.println("   /model [mock|deepseek]   查看或切换模型");
+                    output.println("   /model · /model list · /model <provider> [model]   查看或切换模型");
+                    output.println("   /model add <provider> <model> · /model refresh <provider>");
                     output.println("   /plan <任务>   生成 DAG 计划，审阅后分批执行");
                     output.println("   /team <任务>   规划、分工执行并复核");
                     output.println("   /save [--global] <内容> · /memory [confirm <候选ID>] · /context");
@@ -180,31 +175,19 @@ public final class Main
                             {
                                 runPlan(goal, client, tools, memory, input, output, hitl);
                             }
-                        } else if (!"/model".equals(parts[0]))
+                        } else if ("/model".equals(parts[0]))
                         {
-                            output.println("未知命令，输入 help 查看帮助。");
-                        } else if (parts.length == 1)
-                        {
-                            output.printf("当前 provider=%s, model=%s%n", client.getProviderName(), client.getModelName());
-                        } else if (parts.length == 2)
-                        {
-                            try
+                            var requested = models.execute(parts, client);
+                            if (requested != null && models.saveSwitch(requested))
                             {
-                                LlmClient selected = clients.apply(parts[1]);
-                                MemoryManager selectedMemory = memory.fork(selected, "main");
-                                Agent selectedAgent = new Agent(selected, tools, selectedMemory);
-                                selectedMemory.clear();
-                                client = selected;
-                                agent = selectedAgent;
-                                memory = selectedMemory;
-                                output.println("已切换到 " + client.getProviderName() + "，已开始新会话");
-                            } catch (ConfigException e)
-                            {
-                                output.println(e.getMessage());
+                                client = requested.client();
+                                memory = openMemory(client, projectRoot, dataRoot, output);
+                                agent = new Agent(client, tools, memory);
+                                output.printf("已切换到 %s（%s），已开始新会话%n", client.getProviderName(), client.getModelName());
                             }
                         } else
                         {
-                            output.println("用法：/model 或 /model mock|deepseek");
+                            output.println("未知命令，输入 help 查看帮助。");
                         }
                     } else if (hitl.policy() == ApprovalPolicy.PLAN)
                     {
@@ -224,6 +207,18 @@ public final class Main
                     }
                 }
             }
+        }
+    }
+
+    private static MemoryManager openMemory(LlmClient client, Path projectRoot, Path dataRoot, PrintWriter output)
+    {
+        try
+        {
+            return dataRoot == null ? new MemoryManager(client) : MemoryManager.persistent(client, dataRoot, projectRoot);
+        } catch (IOException | RuntimeException failure)
+        {
+            output.println("持久化初始化失败，仅使用临时会话；/save 与 /resume 不可用。");
+            return new MemoryManager(client);
         }
     }
 

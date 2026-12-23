@@ -1,6 +1,6 @@
 package cn.edu.sit.agent.llm;
 
-import cn.edu.sit.agent.config.AgentConfig;
+import cn.edu.sit.agent.config.AgentConfig.ChatSettings;
 import cn.edu.sit.agent.runtime.CancellationContext;
 import cn.edu.sit.agent.runtime.CancellationToken;
 import cn.edu.sit.agent.util.Json;
@@ -46,28 +46,54 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
             .followSslRedirects(false)
             .build();
 
-    private final AgentConfig config;
+    private final ChatSettings settings;
+    private final ModelProfile profile;
     private final OkHttpClient httpClient;
     private final LlmRetryPolicy retryPolicy;
     private final HttpUrl endpoint;
 
-    protected AbstractOpenAiCompatibleClient(AgentConfig config) {
-        this(config, SHARED_HTTP_CLIENT, LlmRetryPolicy.defaults());
+    protected AbstractOpenAiCompatibleClient(ChatSettings settings, ModelProfile profile) {
+        this(settings, profile, SHARED_HTTP_CLIENT, LlmRetryPolicy.defaults());
     }
 
-    AbstractOpenAiCompatibleClient(AgentConfig config, OkHttpClient httpClient, LlmRetryPolicy retryPolicy) {
-        this.config = Objects.requireNonNull(config);
+    AbstractOpenAiCompatibleClient(ChatSettings settings, ModelProfile profile, OkHttpClient httpClient,
+                                    LlmRetryPolicy retryPolicy) {
+        this.settings = Objects.requireNonNull(settings);
+        this.profile = Objects.requireNonNull(profile);
         this.retryPolicy = Objects.requireNonNull(retryPolicy);
         // Injected clients must obey the same explicit attempt/redirect policy.
         this.httpClient = Objects.requireNonNull(httpClient).newBuilder()
                 .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build();
-        this.endpoint = HttpUrl.get(config.getBaseUrl()).newBuilder()
-                .addPathSegment("chat").addPathSegment("completions").build();
+        this.endpoint = endpoint(settings, "/chat/completions");
+    }
+
+    static HttpUrl endpoint(ChatSettings settings, String suffix) {
+        HttpUrl base = HttpUrl.get(settings.baseUrl());
+        String path = base.encodedPath().replaceFirst("/+$", "");
+        String chatSuffix = "/chat/completions";
+        if (path.endsWith(chatSuffix)) path = path.substring(0, path.length() - chatSuffix.length());
+        return base.newBuilder().encodedPath(path + suffix).build();
     }
 
     @Override
     public final String getModelName() {
-        return config.getModel();
+        return settings.model();
+    }
+
+    @Override public final int maxContextWindow() {
+        return profile.contextWindow() == null ? LlmClient.super.maxContextWindow() : profile.contextWindow();
+    }
+
+    @Override public final String promptCacheMode() {
+        return profile.cacheMode() == null ? LlmClient.super.promptCacheMode() : profile.cacheMode();
+    }
+
+    @Override public final boolean supportsImageInput() { return Boolean.TRUE.equals(profile.imageInput()); }
+
+    protected boolean sendsReasoningHistory() { return false; }
+
+    private boolean effectiveReasoningHistory() {
+        return profile.reasoningHistory() == null ? sendsReasoningHistory() : profile.reasoningHistory();
     }
 
     @Override
@@ -81,15 +107,12 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
     }
 
     private ChatResponse request(List<Message> messages, List<ToolSpec> tools, StreamSink sink, boolean allowRetry) throws IOException {
-        if (!config.hasApiKey()) {
+        if (settings.apiKey() == null) {
             throw new LlmException(LlmFailureClassifier.Category.AUTHENTICATION, "未配置 API Key");
         }
-        for (int i = 0; i < config.getApiKey().length(); i++) {
-            char character = config.getApiKey().charAt(i);
-            if (character < 0x20 || character >= 0x7f) {
-                // OkHttp's header-validation exception would include the original value.
-                throw new LlmException(LlmFailureClassifier.Category.AUTHENTICATION, "API Key 含有无效字符");
-            }
+        if (!settings.validApiKey()) {
+            // OkHttp's header-validation exception would include the original value.
+            throw new LlmException(LlmFailureClassifier.Category.AUTHENTICATION, "API Key 含有无效字符");
         }
         if (messages == null || messages.isEmpty()) {
             throw new LlmException(LlmFailureClassifier.Category.INVALID_REQUEST, "消息列表不能为空");
@@ -97,7 +120,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
         StreamSink consumer = sink == null ? StreamSink.NO_OP : sink;
         String json = Json.write(buildRequestBody(List.copyOf(messages), tools == null ? List.of() : List.copyOf(tools)));
         Request request = new Request.Builder().url(endpoint)
-                .header("Authorization", "Bearer " + config.getApiKey())
+                .header("Authorization", "Bearer " + settings.apiKey())
                 .header("Accept", "text/event-stream")
                 .post(RequestBody.create(json, JSON)).build();
 
@@ -123,7 +146,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
 
     private Map<String, Object> buildRequestBody(List<Message> messages, List<ToolSpec> tools) throws LlmException {
         Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", config.getModel());
+        body.put("model", settings.model());
         body.put("stream", true);
         body.put("stream_options", Map.of("include_usage", true));
         body.put("temperature", 0.7);
@@ -135,7 +158,7 @@ public abstract class AbstractOpenAiCompatibleClient implements LlmClient {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("role", message.role());
             item.put("content", message.content());
-            if ("assistant".equals(message.role()) && message.reasoningContent() != null
+            if (effectiveReasoningHistory() && "assistant".equals(message.role()) && message.reasoningContent() != null
                     && !message.reasoningContent().isBlank()) {
                 item.put("reasoning_content", message.reasoningContent());
             }
