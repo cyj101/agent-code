@@ -123,6 +123,12 @@ public final class MockClient implements LlmClient {
         if (text.contains("demo/Hello.java") && text.contains("Hello Agent") && hasTool(tools, "read_file")) {
             return toolCall("read_file", java.util.Map.of("path", "demo/Hello.java"));
         }
+        if ("演示审批".equals(text.strip()) && hasTool(tools, "execute_command")) {
+            return toolCall("execute_command", java.util.Map.of("command", "echo Phase-08 HITL"));
+        }
+        if ("演示硬拒绝".equals(text.strip()) && hasTool(tools, "execute_command")) {
+            return toolCall("execute_command", java.util.Map.of("command", "shutdown /?"));
+        }
         if ("列出当前目录".equals(text.strip()) && hasTool(tools, "list_dir")) {
             return new ChatResponse("", "", List.of(new ToolCall("mock_" + java.util.UUID.randomUUID(),
                     "list_dir", "{\"path\":\".\"}")), "tool_calls", null);

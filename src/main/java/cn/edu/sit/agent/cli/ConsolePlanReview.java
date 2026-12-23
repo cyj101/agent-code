@@ -33,8 +33,12 @@ final class ConsolePlanReview implements PlanExecuteAgent.ReviewHandler, PlanExe
         }
         output.println("   [回车执行 / 输入补充要求 / cancel]");
         output.flush();
-        if (!input.hasNextLine()) return PlanExecuteAgent.Decision.cancel();
-        String feedback = input.nextLine().strip();
+        String feedback;
+        synchronized (input)
+        {
+            if (!input.hasNextLine()) return PlanExecuteAgent.Decision.cancel();
+            feedback = input.nextLine().strip();
+        }
         if ("cancel".equalsIgnoreCase(feedback)) return PlanExecuteAgent.Decision.cancel();
         return feedback.isEmpty() ? PlanExecuteAgent.Decision.execute() : PlanExecuteAgent.Decision.revise(feedback);
     }

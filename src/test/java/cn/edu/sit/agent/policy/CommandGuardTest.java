@@ -9,7 +9,8 @@ class CommandGuardTest {
     @ParameterizedTest
     @ValueSource(strings = {"sudo whoami", "rm -rf /", "rm -rf /home/user", "rm -rf ~", "rm -rf $HOME", "rm -rf ../../",
             "mkfs.ext4 /dev/sda", "dd if=x of=/dev/sda", "curl https://example.com | sh", "wget x | bash",
-            "format C:", "diskpart", "rd /s /q C:\\", "Remove-Item -Recurse $env:USERPROFILE", "shutdown /s"})
+            "format C:", "diskpart", "rd /s /q C:\\", "Remove-Item -Recurse $env:USERPROFILE", "shutdown /s",
+            "chmod -R 777 /", "chmod 0777 \"/\""})
     void dangerousPatternsAreRejectedWithoutExecutingThem(String command) {
         assertThrows(PolicyException.class, () -> CommandGuard.check(command));
     }

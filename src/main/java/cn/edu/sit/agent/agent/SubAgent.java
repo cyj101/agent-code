@@ -103,6 +103,7 @@ final class SubAgent
         public void onToolResult(ToolExecutionResult result)
         {
             permissionDenied |= result.error() == ToolExecutionResult.Error.PERMISSION;
+            permissionDenied |= result.error() == ToolExecutionResult.Error.APPROVAL_REJECTED;
             if (results.size() == 8) results.remove(0);
             results.add(ToolResultBoundary.wrap(result.name(), "状态 " + result.error().name()
                     + "\n参数 " + TeamStructuredReply.preview(result.argumentsJson(), 300)

@@ -1,5 +1,6 @@
 package cn.edu.sit.agent.tool;
 
+import cn.edu.sit.agent.hitl.HitlToolRegistry;
 import cn.edu.sit.agent.llm.ToolCall;
 import cn.edu.sit.agent.llm.ToolSpec;
 import cn.edu.sit.agent.policy.PathGuard;
@@ -31,6 +32,7 @@ public final class ToolRegistry
     private final ReentrantReadWriteLock executionLock;
     private final ToolResultOffloader offloader;
     private final boolean restricted;
+    private final HitlToolRegistry hitl;
 
     public ToolRegistry()
     {
@@ -39,24 +41,36 @@ public final class ToolRegistry
 
     public ToolRegistry(ToolResultOffloader offloader)
     {
-        this(offloader, new ReentrantReadWriteLock(true), false);
+        this(offloader, new ReentrantReadWriteLock(true), false, null);
     }
 
-    private ToolRegistry(ToolResultOffloader offloader, ReentrantReadWriteLock executionLock, boolean restricted)
+    private ToolRegistry(ToolResultOffloader offloader, ReentrantReadWriteLock executionLock, boolean restricted,
+                         HitlToolRegistry hitl)
     {
         this.offloader = offloader;
         this.executionLock = executionLock;
         this.restricted = restricted;
+        this.hitl = hitl;
     }
 
-    /** A fixed capability snapshot sharing the original registry's project execution lock. */
+    /**
+     * A fixed capability snapshot sharing the original registry's project execution lock.
+     */
     public synchronized ToolRegistry restrictedTo(Set<String> allowed)
     {
         Set<String> names = Set.copyOf(allowed);
-        ToolRegistry view = new ToolRegistry(offloader, executionLock, true);
-        tools.forEach((name, entry) -> {
+        ToolRegistry view = new ToolRegistry(offloader, executionLock, true, hitl);
+        tools.forEach((name, entry) ->
+        {
             if (names.contains(name)) view.tools.put(name, entry);
         });
+        return view;
+    }
+
+    public synchronized ToolRegistry withHitl(HitlToolRegistry interceptor)
+    {
+        ToolRegistry view = new ToolRegistry(offloader, executionLock, restricted, Objects.requireNonNull(interceptor));
+        view.tools.putAll(tools);
         return view;
     }
 
@@ -120,6 +134,11 @@ public final class ToolRegistry
         {
             entry = tools.get(call.name());
         }
+        if (hitl != null && hitl.applies(call.name()))
+        {
+            return hitl.execute(call, candidate -> prepare(entry, candidate),
+                    (candidate, prepared) -> executePrepared(entry, candidate, prepared.arguments(), prepared));
+        }
         if (entry == null)
         {
             if (restricted)
@@ -134,6 +153,35 @@ public final class ToolRegistry
         {
             return finish(ToolExecutionResult.of(call, e.getMessage(), e.error()));
         }
+        return executePrepared(entry, call, arguments, null);
+    }
+
+    private HitlToolRegistry.Prepared prepare(Entry entry, ToolCall call) throws ToolException
+    {
+        if (entry == null)
+        {
+            throw new ToolException(restricted ? ToolExecutionResult.Error.PERMISSION : ToolExecutionResult.Error.UNKNOWN_TOOL,
+                    restricted ? "当前角色无权使用该工具" : "工具未注册");
+        }
+        Map<String, Object> arguments = validator.validate(call.arguments(), entry.spec().parameters());
+        try
+        {
+            return new HitlToolRegistry.Prepared(arguments, entry.tool().approvalTarget(arguments));
+        } catch (PolicyException e)
+        {
+            throw new ToolException(ToolExecutionResult.Error.PERMISSION, e.getMessage());
+        } catch (SecurityException e)
+        {
+            throw new ToolException(ToolExecutionResult.Error.PERMISSION, "工具没有所需访问权限");
+        } catch (IllegalArgumentException e)
+        {
+            throw new ToolException(ToolExecutionResult.Error.INVALID_ARGUMENT, "参数不符合工具要求");
+        }
+    }
+
+    private ToolExecutionResult executePrepared(Entry entry, ToolCall call, Map<String, Object> arguments,
+                                                HitlToolRegistry.Prepared approved) throws InterruptedIOException
+    {
         Lock lock = PARALLEL_SAFE_TOOLS.contains(call.name()) ? executionLock.readLock() : executionLock.writeLock();
         boolean acquired = false;
         try
@@ -145,6 +193,8 @@ public final class ToolRegistry
             CancellationContext.throwIfCancelled();
             try
             {
+                if (approved != null && !Objects.equals(approved.target(), entry.tool().approvalTarget(arguments)))
+                    throw new PolicyException("审批后操作目标发生变化，未执行");
                 String result = entry.tool().execute(arguments);
                 return finish(ToolExecutionResult.of(call, result == null ? "" : result, ToolExecutionResult.Error.NONE));
             } catch (ToolException e)

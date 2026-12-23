@@ -190,7 +190,7 @@ class MainTest {
         java.nio.file.Files.copy(Path.of("demo/Hello.java"), directory.resolve("demo/Hello.java"));
         AgentConfig config = AgentConfig.load(directory, Map.of());
         StringWriter output = new StringWriter();
-        try (Scanner input = new Scanner("/model mock\n把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行\nexit\n")) {
+        try (Scanner input = new Scanner("/model mock\n把 demo/Hello.java 的 Hello World 改成 Hello Agent，然后编译运行\ny\ny\nexit\n")) {
             Main.run(config, input, new PrintWriter(output, true), provider -> LlmClientFactory.create(provider, config), directory);
         }
         String text = output.toString();
